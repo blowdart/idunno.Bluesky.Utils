@@ -49,7 +49,9 @@
   <ItemGroup>
     <PackageReference Include="idunno.Bluesky" />
     <PackageReference Include="Meziantou.Framework.Win32.CredentialManager" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="System.CommandLine" />
+    <PackageReference Include="System.Formats.Cbor" />
   </ItemGroup>
 
   <PropertyGroup>
