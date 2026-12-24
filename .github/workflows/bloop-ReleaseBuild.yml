@@ -41,6 +41,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0 # avoid shallow clone so nbgv can do its work.
+        persist-credentials: false
  
     - name: 'Setup .NET SDK'
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -56,11 +57,11 @@ jobs:
 
     - name: 'Build x64'
       id: buildx64
-      run: dotnet publish bloop -c Release -r win-x64 -p:PublishSingleFile=true --self-contained true -o ${{ env.outputDirectory }}/x64 --property:PublicRelease=${{ inputs.public_release }}
+      run: dotnet publish bloop -c Release -r win-x64 -p:PublishSingleFile=true --self-contained true -o "$env:outputDirectory/x64" --property:PublicRelease=${{ inputs.public_release }}
 
     - name: 'Build arm64'
       id: buildarm
-      run: dotnet publish bloop -c Release -r win-arm64 -p:PublishSingleFile=true --self-contained true -o ${{ env.outputDirectory }}/arm64 --property:PublicRelease=${{ inputs.public_release }}
+      run: dotnet publish bloop -c Release -r win-arm64 -p:PublishSingleFile=true --self-contained true -o "$env:outputDirectory/arm64" --property:PublicRelease=${{ inputs.public_release }}
 
     - name: 'Append Version Stamp to build output'
       id: version-stamp
@@ -117,7 +118,7 @@ jobs:
       run: >
         ./sign/sign code azure-key-vault
         **/bloop*.exe
-        --base-directory ${{ env.outputDirectory }}
+        --base-directory "$env:outputDirectory"
         --azure-key-vault-url "${{ secrets.AZURE_KEY_VAULT_URL }}"
         --azure-key-vault-certificate "${{ secrets.AZURE_KEY_VAULT_CERTIFICATE }}"
         --publisher-name "idunno.org"
@@ -138,7 +139,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      packages: write
     env:
       TAG: bloop/${{needs.build.outputs.version_stamp}}
 
@@ -154,25 +154,29 @@ jobs:
       run: |
         echo Stamping release as $tag
 
-    - name: 'Checkout'
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-    - name: Tag Source
-      uses: rickstaa/action-create-tag@a1c7777fcb2fee4f19b0f283ba888afa11678b72 # v1.7.2
-      with:
-        tag: ${{env.TAG}}
-
-    - name: 'Download Signed Artifacts'
+    - name: Download Signed Artifacts
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: signed-artifacts
-        path : ${{ env.outputDirectory }}
+        path: ${{ env.outputDirectory }}
 
     - name: Create Release
-      uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 #v3.0.6
-      with:
-        fail_on_unmatched_files: true
-        files: ${{ env.outputDirectory }}/**/*.exe
-        make_latest: true
-        name: bloop v${{needs.build.outputs.version_stamp}}
-        tag_name: ${{env.TAG}}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_REPO: ${{ github.repository }}
+        RELEASE_TAG: ${{ env.TAG }}
+        RELEASE_TITLE: bloop v${{ needs.build.outputs.version_stamp }}
+        TARGET_SHA: ${{ github.sha }}
+      run: |
+        shopt -s globstar nullglob
+        assets=("${outputDirectory}"/**/*.exe)
+        if (( ${#assets[@]} == 0 )); then
+          echo "::error::No signed executables were found to release."
+          exit 1
+        fi
+        gh release create "${RELEASE_TAG}" "${assets[@]}" \
+          --target "${TARGET_SHA}" \
+          --title "${RELEASE_TITLE}" \
+          --notes "" \
+          --latest

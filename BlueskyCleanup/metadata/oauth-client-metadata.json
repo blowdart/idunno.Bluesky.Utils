@@ -1,0 +1,18 @@
+{
+  "client_id": "https://utils.bluesky.idunno.dev/BlueskyCleanup/oauth-client-metadata.json",
+  "client_name": "Bluesky Cleanup",
+  "application_type": "native",
+  "token_endpoint_auth_method": "none",
+  "dpop_bound_access_tokens": true,
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "redirect_uris": [
+    "http://127.0.0.1/"
+  ],
+  "scope": "atproto rpc:app.bsky.actor.getPreferences?aud=did%3Aweb%3Aapi.bsky.app%23bsky_appview rpc:app.bsky.actor.putPreferences?aud=did%3Aweb%3Aapi.bsky.app%23bsky_appview rpc:app.bsky.graph.getListMutes?aud=did%3Aweb%3Aapi.bsky.app%23bsky_appview rpc:app.bsky.graph.unmuteActorList?aud=did%3Aweb%3Aapi.bsky.app%23bsky_appview repo:app.bsky.graph.listblock?action=delete repo:app.bsky.graph.follow?action=delete repo:app.bsky.graph.block?action=delete"
+}

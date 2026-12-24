@@ -1,0 +1,68 @@
+name: BlueskyCleanup Build & Test
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'main'
+    paths:
+      - 'BlueskyCleanup/**'
+      - 'test/BlueskyCleanup.Tests/**'
+      - '.github/workflows/blueskyCleanup-CIBuild.yml'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'global.json'
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: write
+  checks: write
+
+env:
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: false
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  build:
+    name: Build and Test
+    runs-on: ubuntu-latest
+    steps:
+    - name: Harden Runner
+      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      with:
+        egress-policy: audit
+
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0 # avoid shallow clone so nbgv can do its work.
+        persist-credentials: false
+
+    - name: Setup .NET SDK
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: 10.0.x
+
+    - name: Restore external dependencies
+      run: dotnet restore test/BlueskyCleanup.Tests
+
+    - name: Build
+      run: dotnet build test/BlueskyCleanup.Tests --configuration Debug --no-restore
+
+    - name: Test
+      run: dotnet test --project test/BlueskyCleanup.Tests/BlueskyCleanup.Tests.csproj --configuration Debug --no-build --no-restore --coverlet --coverlet-output-format cobertura --report-spekt-junit --report-spekt-junit-filename TestResults.xml --results-directory test/BlueskyCleanup.Tests/TestResults
+
+    - name: Create test summary
+      uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2.6
+      with:
+        paths: test/BlueskyCleanup.Tests/**/TestResults.xml
+        show: "fail, skip"
+      if: always()
+
+    - name: Upload Build Artifacts
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: build-artifacts
+        path: BlueskyCleanup/bin/**
+        retention-days: 5

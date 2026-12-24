@@ -23,16 +23,26 @@
     <File Path=".github/dependabot.yml" />
   </Folder>
   <Folder Name="/Solution Items/.github/workflows/">
+    <File Path=".github/workflows/actions-security-analysis.yml" />
+    <File Path=".github/workflows/blueskyCleanup-CIBuild.yml" />
+    <File Path=".github/workflows/blueskyCleanup-ReleaseBuild.yml" />
     <File Path=".github/workflows/bloop-CIBuild.yml" />
     <File Path=".github/workflows/bloop-ReleaseBuild.yml" />
     <File Path=".github/workflows/blueskyVideoDownloader-CIBuild.yml" />
-    <File Path=".github/workflows/blueskyVideoDownloader-ReleaseBuild..yml" />
+    <File Path=".github/workflows/blueskyVideoDownloader-ReleaseBuild.yml" />
     <File Path=".github/workflows/codeql.yml" />
     <File Path=".github/workflows/dependency-review.yml" />
     <File Path=".github/workflows/pr-CIBuild.yml" />
+    <File Path=".github/workflows/publish-client-metadata.yml" />
   </Folder>
-  <Project Path="bloop/bloop.csproj" />
-  <Project Path="BlueskyVideoDownloader/BlueskyVideoDownloader.csproj" Id="b2c6c49d-1f07-4205-936a-c989dea1632a">
-    <BuildType Solution="CodeQL|*" Project="Debug" />
-  </Project>
+  <Folder Name="/src/">
+    <Project Path="bloop/bloop.csproj" />
+    <Project Path="BlueskyCleanup/BlueskyCleanup.csproj" />
+    <Project Path="BlueskyVideoDownloader/BlueskyVideoDownloader.csproj" Id="b2c6c49d-1f07-4205-936a-c989dea1632a">
+      <BuildType Solution="CodeQL|*" Project="Debug" />
+    </Project>
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="test/BlueskyCleanup.Tests/BlueskyCleanup.Tests.csproj" />
+  </Folder>
 </Solution>

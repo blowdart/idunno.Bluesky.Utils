@@ -1,0 +1,68 @@
+name: Publish OAuth Client Metadata
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
+# However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  publish-metadata:
+    name: Publish client metadata
+    runs-on: ubuntu-latest
+
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+    - name: Harden Runner
+      uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      with:
+        egress-policy: audit
+
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    # Each utility's metadata directory is published under the utility's name, so its
+    # client_id is https://utils.bluesky.idunno.dev/<Utility>/<file>.
+    - name: Assemble site
+      shell: bash
+      run: |
+        shopt -s nullglob
+        metadataDirectories=(*/metadata/)
+        if (( ${#metadataDirectories[@]} == 0 )); then
+          echo "::error::No utility metadata directories were found."
+          exit 1
+        fi
+        mkdir -p _site
+        for metadataDirectory in "${metadataDirectories[@]}"; do
+          project="${metadataDirectory%%/*}"
+          mkdir -p "_site/${project}"
+          cp -R "${metadataDirectory}." "_site/${project}/"
+        done
+        find _site -type f -print
+
+    - name: Upload Pages Artifact
+      uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+      with:
+        path: ./_site
+
+    - name: Deploy to GitHub Pages
+      id: deployment
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
