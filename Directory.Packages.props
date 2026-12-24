@@ -8,7 +8,7 @@
     <PackageVersion Include="DotNet.ReproducibleBuilds" Version="2.0.5" />
     <PackageVersion Include="idunno.AtProto.OAuthCallback" Version="9.1.0" />
     <PackageVersion Include="idunno.Bluesky" Version="9.1.0" />
-    <PackageVersion Include="JunitXml.TestLogger" Version="8.0.0" />
+    <PackageVersion Include="JunitXml.TestLogger" Version="8.1.0" />
     <PackageVersion Include="Meziantou.Framework.Win32.CredentialManager" Version="3.0.14" />
     <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
