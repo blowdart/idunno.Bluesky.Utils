@@ -157,6 +157,7 @@ internal static class SubscriptionCleaner
         handleResolver ??= handles;
         pdsResolver ??= (did, token) => ResolveDidPdsAsync(agent, did, token);
         Dictionary<AtUri, StatusCheck> lists = [];
+        HashSet<AtUri> deletedLists = [];
         List<Subscription> candidates = [];
         List<Subscription> notRemoved = [];
         List<Subscription> unknown = [];
@@ -196,6 +197,10 @@ internal static class SubscriptionCleaner
             {
                 if (removeAccount)
                 {
+                    if (status.State == CheckState.Deleted && subscription.ListUri is AtUri deletedList)
+                    {
+                        deletedLists.Add(deletedList);
+                    }
                     candidates.Add(subscription with { Reason = status.Description });
                     continue;
                 }
@@ -222,6 +227,7 @@ internal static class SubscriptionCleaner
                     }
                     if (list.State == CheckState.ListDeleted)
                     {
+                        deletedLists.Add(listUri);
                         candidates.Add(subscription with { Reason = list.Description });
                         continue;
                     }
@@ -244,7 +250,6 @@ internal static class SubscriptionCleaner
             }
         }
 
-        HashSet<AtUri> deletedLists = [.. lists.Where(item => item.Value.State == CheckState.ListDeleted).Select(item => item.Key)];
         await WriteReportAsync(
             subscriptions: subscriptions,
             candidates: candidates,
@@ -868,7 +873,10 @@ internal static class SubscriptionCleaner
         {
             return null;
         }
-        Uri? service = document.Services?.FirstOrDefault(entry => entry.Id == "#atproto_pds")?.ServiceEndpoint;
+        const string pdsFragment = "#atproto_pds";
+        string qualifiedPdsId = $"{did}{pdsFragment}";
+        Uri? service = document.Services?.FirstOrDefault(entry =>
+            entry.Type == "AtprotoPersonalDataServer" && (entry.Id == pdsFragment || entry.Id == qualifiedPdsId))?.ServiceEndpoint;
         return service is { IsAbsoluteUri: true } &&
             (service.Scheme == Uri.UriSchemeHttps || (service.Scheme == Uri.UriSchemeHttp && service.IsLoopback))
             ? service
@@ -1068,7 +1076,8 @@ internal static class SubscriptionCleaner
             {
                 if (deletedLists != 0)
                 {
-                    await output.WriteLineAsync($"  ℹ️ {deletedLists} deleted lists found. Any leftover mute of these lists is also cleared; Bluesky does not report whether one existed.").ConfigureAwait(false);
+                    string listCount = deletedLists == 1 ? "1 deleted list" : $"{deletedLists} deleted lists";
+                    await output.WriteLineAsync($"  ℹ️ {listCount} found. Cleanup {(dryRun ? "would also try" : "will also try")} to clear any leftover mutes for these lists; Bluesky does not report whether they exist.").ConfigureAwait(false);
                 }
                 await output.WriteLineAsync("  ℹ️ Note: Bluesky does not report mutes of deleted lists, so a deleted list that is only muted cannot be found.").ConfigureAwait(false);
             }

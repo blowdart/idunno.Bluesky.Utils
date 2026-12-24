@@ -315,15 +315,15 @@ public class SubscriptionCleanerTests
     }
 
     [Theory]
-    [InlineData(400, "Profile not found", false, 1, (int)ExitCode.Success)]
-    [InlineData(404, "Profile not found", false, 1, (int)ExitCode.Success)]
-    [InlineData(500, "Profile not found", true, 0, (int)ExitCode.StatusUnknown)]
-    [InlineData(null, "Profile not found", true, 0, (int)ExitCode.StatusUnknown)]
-    [InlineData(200, "Profile not found", false, 0, (int)ExitCode.Success)]
-    [InlineData(200, "Profile not found", true, 1, (int)ExitCode.Success)]
-    [InlineData(400, "Invalid profile request", true, 0, (int)ExitCode.StatusUnknown)]
+    [InlineData(400, "#atproto_pds", "Profile not found", false, 1, (int)ExitCode.Success)]
+    [InlineData(404, Active + "#atproto_pds", "Profile not found", false, 1, (int)ExitCode.Success)]
+    [InlineData(500, "#atproto_pds", "Profile not found", true, 0, (int)ExitCode.StatusUnknown)]
+    [InlineData(null, "#atproto_pds", "Profile not found", true, 0, (int)ExitCode.StatusUnknown)]
+    [InlineData(200, "#atproto_pds", "Profile not found", false, 0, (int)ExitCode.Success)]
+    [InlineData(200, "#atproto_pds", "Profile not found", true, 1, (int)ExitCode.Success)]
+    [InlineData(400, "#atproto_pds", "Invalid profile request", true, 0, (int)ExitCode.StatusUnknown)]
     public async Task RelayMissWithMissingProfileRequiresOwnerServerConfirmation(
-        int? pdsStatus, string profileMessage, bool includeUnavailable, int expectedCandidates, int expectedExitCode)
+        int? pdsStatus, string serviceId, string profileMessage, bool includeUnavailable, int expectedCandidates, int expectedExitCode)
     {
         Uri ownerPds = new("https://owner.example");
         int ownerRequests = 0;
@@ -347,7 +347,7 @@ public class SubscriptionCleanerTests
                     context.Response.StatusCode = pdsStatus is null ? StatusCodes.Status410Gone : StatusCodes.Status200OK;
                     body = pdsStatus is null
                         ? """{"message":"DID is tombstoned"}"""
-                        : $$"""{"id":"{{Active}}","service":[{"id":"#atproto_pds","type":"AtprotoPersonalDataServer","serviceEndpoint":"{{ownerPds}}"}]}""";
+                        : $$"""{"id":"{{Active}}","service":[{"id":"{{serviceId}}","type":"AtprotoPersonalDataServer","serviceEndpoint":"{{ownerPds}}"}]}""";
                     break;
                 case "/xrpc/com.atproto.sync.getRepoStatus":
                     Assert.Equal(Active, context.Request.Query["did"]);
@@ -860,6 +860,7 @@ public class SubscriptionCleanerTests
     [InlineData("RecordNotFound", 404, true, 0, false, 503)]
     [InlineData("InvalidRequest", 400, true, (int)ExitCode.StatusUnknown, false, 503)]
     [InlineData(null, 0, true, 0, false, 404)]
+    [InlineData(null, 0, false, 0, false, 404)]
     public async Task DeletedModerationListsAreSelectedWithoutUnavailableAccountOptIn(
         string? error,
         int status,
@@ -925,7 +926,7 @@ public class SubscriptionCleanerTests
                     break;
                 case "/xrpc/app.bsky.actor.putPreferences":
                     Assert.False(dryRun);
-                    Assert.Equal(1, listReads);
+                    Assert.Equal(relayStatus == 404 ? 0 : 1, listReads);
                     using (JsonDocument body = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: TestContext.Current.CancellationToken))
                     {
                         JsonElement updated = body.RootElement.GetProperty("preferences")[0];
@@ -987,6 +988,9 @@ public class SubscriptionCleanerTests
                 relayStatus == 404 ? "Account deleted (owner's server and relay: RepoNotFound)" : "List deleted (owner's server: RecordNotFound)",
                 output.ToString(), StringComparison.Ordinal);
             Assert.Contains("2 to remove", output.ToString(), StringComparison.Ordinal);
+            Assert.Contains(
+                $"1 deleted list found. Cleanup {(dryRun ? "would" : "will")} also try to clear any leftover mutes",
+                output.ToString(), StringComparison.Ordinal);
             if (unmuteFails)
             {
                 Assert.Contains("2 confirmed subscription changes", errors.ToString(), StringComparison.Ordinal);
@@ -994,6 +998,10 @@ public class SubscriptionCleanerTests
             else
             {
                 Assert.Empty(errors.ToString());
+                if (!dryRun)
+                {
+                    Assert.Contains($"Cleared possible orphaned mute for {uri}", output.ToString(), StringComparison.Ordinal);
+                }
             }
         }
         else
