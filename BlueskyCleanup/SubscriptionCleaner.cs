@@ -33,6 +33,7 @@ internal static class SubscriptionCleaner
     /// <param name="targets">The selected subscription categories.</param>
     /// <param name="pdsResolver">An optional resolver for list owners' PDS endpoints.</param>
     /// <param name="progress">The optional destination for scan progress.</param>
+    /// <param name="waitIndicator">The optional live display for rate-limit waits.</param>
     /// <returns>The process exit code.</returns>
     internal static async Task<int> RunAsync(
         CleanupAgent agent,
@@ -46,7 +47,8 @@ internal static class SubscriptionCleaner
         bool includeUnavailable = false,
         CleanupTargets targets = CleanupTargets.Follows,
         Func<Did, CancellationToken, Task<Uri?>>? pdsResolver = null,
-        TextWriter? progress = null)
+        TextWriter? progress = null,
+        IWaitIndicator? waitIndicator = null)
     {
         if (targets == CleanupTargets.None || (targets & ~CleanupTargets.All) != 0)
         {
@@ -54,7 +56,7 @@ internal static class SubscriptionCleaner
             return (int)ExitCode.InvalidArguments;
         }
 
-        RequestPacer pacer = new(TimeProvider.System, errors, progress);
+        RequestPacer pacer = new(TimeProvider.System, errors, progress, waitIndicator);
         List<Subscription> subscriptions = [];
         ExitCode collectionResult;
         if (targets.HasFlag(CleanupTargets.Follows))

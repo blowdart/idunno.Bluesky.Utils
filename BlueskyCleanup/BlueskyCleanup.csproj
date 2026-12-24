@@ -32,6 +32,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="ConsoleSpinner" />
     <PackageReference Include="idunno.AtProto.OAuthCallback" />
     <PackageReference Include="idunno.Bluesky" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" />

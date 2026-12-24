@@ -193,7 +193,8 @@ internal static class Program
                 output: Console.Out,
                 errors: Console.Error,
                 cancellationToken: cancellationToken,
-                progress: Console.Error).ConfigureAwait(false);
+                progress: Console.Error,
+                waitIndicator: Console.IsOutputRedirected || Console.IsErrorRedirected ? null : new ConsoleWaitIndicator()).ConfigureAwait(false);
         }
         catch (OAuthException exception)
         {

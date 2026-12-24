@@ -214,6 +214,48 @@ public class RequestPacerTests
     }
 
     [Fact]
+    public async Task LongRateLimitWaitsUseTheWaitIndicatorButNormalPacingDoesNot()
+    {
+        FakeTimeProvider time = new(s_start);
+        using StringWriter errors = new();
+        using StringWriter progress = new();
+        RecordingWaitIndicator indicator = new();
+        RequestPacer pacer = new(time, errors, progress, indicator);
+        Channel<TimeSpan> delays = ObserveDelays(pacer);
+        int calls = 0;
+        Task<AtProtoHttpResult<string>> Send()
+        {
+            calls++;
+            return Task.FromResult(Response(calls == 1 ? HttpStatusCode.TooManyRequests : HttpStatusCode.OK));
+        }
+
+        Task<AtProtoHttpResult<string>> rateLimited = pacer.SendAsync(
+            service: s_service,
+            send: Send,
+            isDelete: false,
+            cancellationToken: TestContext.Current.CancellationToken);
+        TimeSpan cooldown = await NextDelay(delays);
+        Assert.Equal(TimeSpan.FromMinutes(5) + TimeSpan.FromSeconds(1), cooldown);
+        time.Advance(cooldown);
+        Assert.True((await rateLimited).Succeeded);
+
+        Task<AtProtoHttpResult<string>> paced = pacer.SendAsync(
+            service: s_service,
+            send: Send,
+            isDelete: false,
+            cancellationToken: TestContext.Current.CancellationToken);
+        TimeSpan pacing = await NextDelay(delays);
+        Assert.Equal(TimeSpan.FromMilliseconds(200), pacing);
+        time.Advance(pacing);
+        Assert.True((await paced).Succeeded);
+
+        (string message, TimeSpan remaining) = Assert.Single(indicator.Waits);
+        Assert.Equal("Rate limited by https://pds.example; waiting", message);
+        Assert.Equal(cooldown, remaining);
+        Assert.DoesNotContain("Rate-limit wait for", progress.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task CancellationDuringCooldownDoesNotSendAnotherRequest()
     {
         FakeTimeProvider time = new(s_start);
@@ -350,5 +392,17 @@ public class RequestPacerTests
             result: status == HttpStatusCode.OK ? "ok" : null,
             statusCode: status,
             httpResponseHeaders: null);
+    }
+
+    /// <summary>Records each displayed wait and its remaining time when the display starts.</summary>
+    private sealed class RecordingWaitIndicator : IWaitIndicator
+    {
+        public List<(string Message, TimeSpan Remaining)> Waits { get; } = [];
+
+        public async Task ShowAsync(Task wait, string message, Func<TimeSpan> remaining)
+        {
+            Waits.Add((message, remaining()));
+            await wait;
+        }
     }
 }

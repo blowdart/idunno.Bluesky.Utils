@@ -12,8 +12,16 @@ namespace idunno.Bluesky.Cleanup;
 /// <param name="timeProvider">The clock used for deadlines and cancellable waits.</param>
 /// <param name="errors">The destination for cooldown diagnostics.</param>
 /// <param name="progress">The optional destination for request and cooldown progress.</param>
-internal sealed class RequestPacer(TimeProvider timeProvider, TextWriter errors, TextWriter? progress = null)
+/// <param name="waitIndicator">The optional live display for rate-limit waits, replacing periodic progress lines for them.</param>
+internal sealed class RequestPacer(
+    TimeProvider timeProvider,
+    TextWriter errors,
+    TextWriter? progress = null,
+    IWaitIndicator? waitIndicator = null)
 {
+    // Longer than any normal request or deletion cadence, so only server cooldowns are shown.
+    private static readonly TimeSpan s_indicatorThreshold = TimeSpan.FromSeconds(3);
+
     private readonly Dictionary<string, DateTimeOffset> _nextRequest = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DateTimeOffset> _nextDelete = new(StringComparer.OrdinalIgnoreCase);
 
@@ -55,6 +63,17 @@ internal sealed class RequestPacer(TimeProvider timeProvider, TextWriter errors,
                 }
                 // Split exceptionally long server deadlines without shortening the overall cooldown.
                 delay = delay > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : delay;
+                if (waitIndicator is not null && delay > s_indicatorThreshold)
+                {
+                    Task rateLimitWait = Task.Delay(delay, timeProvider, cancellationToken);
+                    DelayScheduled?.Invoke(delay);
+                    DateTimeOffset target = deadline;
+                    await waitIndicator.ShowAsync(
+                        wait: rateLimitWait,
+                        message: $"Rate limited by {origin}; waiting",
+                        remaining: () => target - timeProvider.GetUtcNow()).ConfigureAwait(false);
+                    continue;
+                }
                 TimeSpan waitInterval = progress is not null && delay > TimeSpan.FromSeconds(15)
                     ? TimeSpan.FromSeconds(15)
                     : delay;
