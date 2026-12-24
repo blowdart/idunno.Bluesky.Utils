@@ -173,7 +173,7 @@ internal static class SubscriptionCleaner
             Did did = account.Key;
             if (progress is not null && (accountNumber == 1 || accountNumber % 10 == 0 || accountNumber == accounts.Count))
             {
-                await progress.WriteLineAsync($"🔍 Checking account {accountNumber} of {accounts.Count}: {did}.").ConfigureAwait(false);
+                await progress.WriteLineAsync($"🔍 Checking account {accountNumber} of {accounts.Count} ({did})...").ConfigureAwait(false);
             }
             StatusCheck status = await CheckAccountAsync(
                 agent: agent,
