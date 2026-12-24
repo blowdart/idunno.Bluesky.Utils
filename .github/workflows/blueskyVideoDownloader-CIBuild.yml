@@ -32,6 +32,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0 # avoid shallow clone so nbgv can do its work.
+        persist-credentials: false
  
     - name: 'Setup .NET SDK'
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -45,17 +46,6 @@ jobs:
     - name: 'Build'
       id: build
       run: dotnet build BlueskyVideoDownloader --configuration Debug --no-restore
-
-    - name: 'Test'
-      id: test
-      run: dotnet test BlueskyVideoDownloader --no-build --restore --collect:"XPlat Code Coverage" --logger junit
-
-    - name: 'Create test summary'
-      uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2.6
-      with:
-        paths: test/**/TestResults.xml
-        show: "fail, skip"
-      if: always()
 
     - name: Upload Build Artifacts
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

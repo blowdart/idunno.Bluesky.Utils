@@ -5,18 +5,10 @@ updates:
   schedule:
     interval: daily
   groups:
-    TestSdk:
-      patterns:
-        - Microsoft.NET.Test.Sdk
-        - Microsoft.CodeCoverage
     AspNetCoreTesting:
       patterns:
         - Microsoft.AspNetCore.Mvc.Testing
         - Microsoft.AspNetCore.TestHost
-    Xunit:
-      patterns:
-        - xunit.v3
-        - xunit.runner.visualstudio
     IdentityJwt:
       patterns:
         - System.IdentityModel.Tokens.Jwt

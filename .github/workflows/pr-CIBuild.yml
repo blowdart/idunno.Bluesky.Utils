@@ -31,6 +31,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0 # avoid shallow clone so nbgv can do its work.
+        persist-credentials: false
  
     - name: 'Setup .NET SDK'
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -55,7 +56,7 @@ jobs:
 
     - name: 'Test'
       id: test
-      run: dotnet test --no-build --restore --collect:"XPlat Code Coverage" --logger junit
+      run: dotnet test --solution idunno.Bluesky.Utils.slnx --configuration Debug --no-build --no-restore --coverlet --coverlet-output-format cobertura --report-spekt-junit --report-spekt-junit-filename TestResults.xml --results-directory test/BlueskyCleanup.Tests/TestResults
 
     - name: 'Create test summary'
       uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2.6
