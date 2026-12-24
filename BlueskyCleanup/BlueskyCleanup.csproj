@@ -36,6 +36,7 @@
     <PackageReference Include="idunno.AtProto.OAuthCallback" />
     <PackageReference Include="idunno.Bluesky" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
     <PackageReference Include="System.CommandLine" />
   </ItemGroup>
 
