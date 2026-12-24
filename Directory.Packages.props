@@ -4,7 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="ConsoleSpinner" Version="3.0.1" />
-    <PackageVersion Include="coverlet.MTP" Version="10.1.0" />
+    <PackageVersion Include="coverlet.MTP" Version="10.1.1" />
     <PackageVersion Include="DotNet.ReproducibleBuilds" Version="2.0.5" />
     <PackageVersion Include="idunno.AtProto.OAuthCallback" Version="9.1.0" />
     <PackageVersion Include="idunno.Bluesky" Version="9.1.0" />
