@@ -64,7 +64,7 @@ internal sealed class RequestPacer(TimeProvider timeProvider, TextWriter errors,
                 if (progress is not null && waitInterval < delay)
                 {
                     await progress.WriteLineAsync(
-                        $"Rate-limit wait for {origin}; {deadline - timeProvider.GetUtcNow():g} remains.").ConfigureAwait(false);
+                        $"⏳ Rate-limit wait for {origin}; {deadline - timeProvider.GetUtcNow():g} remains.").ConfigureAwait(false);
                 }
             }
             cancellationToken.ThrowIfCancellationRequested();
@@ -130,14 +130,14 @@ internal sealed class RequestPacer(TimeProvider timeProvider, TextWriter errors,
                 {
                     _nextRequest[origin] = cooldown;
                 }
-                await errors.WriteLineAsync($"Rate-limit cooldown for {origin} until {cooldown:O}.").ConfigureAwait(false);
+                await errors.WriteLineAsync($"⏳ Rate-limit cooldown for {origin} until {cooldown:O}.").ConfigureAwait(false);
             }
 
             if (result.StatusCode != HttpStatusCode.TooManyRequests || attempt == maxRetries)
             {
                 return result;
             }
-            await errors.WriteLineAsync($"HTTP 429 from {origin}; retry {attempt + 1} of {maxRetries} after the cooldown.").ConfigureAwait(false);
+            await errors.WriteLineAsync($"🔁 HTTP 429 (rate limited) from {origin}; retry {attempt + 1} of {maxRetries} after the cooldown.").ConfigureAwait(false);
         }
     }
 
@@ -171,7 +171,7 @@ internal sealed class RequestPacer(TimeProvider timeProvider, TextWriter errors,
             }
 
             await heartbeat.ConfigureAwait(false);
-            await progress.WriteLineAsync($"Still waiting for {description}...").ConfigureAwait(false);
+            await progress.WriteLineAsync($"⏳ Still waiting for {description}...").ConfigureAwait(false);
         }
 
         return await operation.ConfigureAwait(false);

@@ -13,7 +13,7 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace idunno.Bluesky.Cleanup.Tests;
 
-public class TakenDownFollowsTests
+public class SubscriptionCleanerTests
 {
     private const string Repo = "did:plc:dddddddddddddddddddddddd";
     private const string RelayTakenDown = "did:plc:abcdefghijklmnopqrstuvwx";
@@ -97,7 +97,7 @@ public class TakenDownFollowsTests
         using StringWriter errors = new();
         using StringWriter progress = new();
 
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,
@@ -187,7 +187,7 @@ public class TakenDownFollowsTests
         using StringWriter output = new();
         using StringWriter errors = new();
 
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,
@@ -236,7 +236,7 @@ public class TakenDownFollowsTests
         using StringWriter output = new();
         using StringWriter errors = new();
 
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,
@@ -306,7 +306,7 @@ public class TakenDownFollowsTests
         using StringWriter output = new();
         using StringWriter errors = new();
 
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,
@@ -388,7 +388,7 @@ public class TakenDownFollowsTests
         using StringWriter output = new();
         using StringWriter errors = new();
 
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,
@@ -476,7 +476,7 @@ public class TakenDownFollowsTests
         using StringWriter output = new();
         using StringWriter errors = new();
 
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,
@@ -541,7 +541,7 @@ public class TakenDownFollowsTests
         using StringWriter output = new();
         using StringWriter errors = new();
 
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,
@@ -713,7 +713,7 @@ public class TakenDownFollowsTests
         using CleanupAgent agent = CreateAgent(server);
         using StringWriter output = new();
         using StringWriter errors = new();
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,
@@ -853,7 +853,7 @@ public class TakenDownFollowsTests
         using CleanupAgent agent = CreateAgent(server);
         using StringWriter output = new();
         using StringWriter errors = new();
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,
@@ -929,7 +929,7 @@ public class TakenDownFollowsTests
         using CleanupAgent agent = CreateAgent(server);
         using StringWriter output = new();
         using StringWriter errors = new();
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,
@@ -1001,7 +1001,7 @@ public class TakenDownFollowsTests
         using CleanupAgent agent = CreateAgent(server);
         using StringWriter output = new();
         using StringWriter errors = new();
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,
@@ -1074,7 +1074,7 @@ public class TakenDownFollowsTests
         using CleanupAgent agent = CreateAgent(server);
         using StringWriter output = new();
         using StringWriter errors = new();
-        int exitCode = await FollowScanner.RunAsync(
+        int exitCode = await SubscriptionCleaner.RunAsync(
             agent: agent,
             repo: new Did(Repo),
             relay: CleanupTestServer.DefaultUri,

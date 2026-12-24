@@ -14,7 +14,7 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace idunno.Bluesky.Cleanup.Tests;
 
-public class TakenDownFollowsRateLimitTests
+public class RequestPacerTests
 {
     private static readonly DateTimeOffset s_start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly Uri s_service = new("https://pds.example");

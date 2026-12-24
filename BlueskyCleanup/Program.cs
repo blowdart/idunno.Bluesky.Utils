@@ -163,13 +163,13 @@ internal static class Program
                     cancellationToken: cancellationToken).ConfigureAwait(false);
 
                 await Console.Error.WriteLineAsync(dryRun
-                    ? "DRY RUN: no subscriptions will be changed."
-                    : "CLEANUP: matching subscriptions will be removed after the scan.").ConfigureAwait(false);
+                    ? "🧪 DRY RUN: no subscriptions will be changed."
+                    : "🧹 CLEANUP: matching subscriptions will be removed after the scan.").ConfigureAwait(false);
                 if (includeUnavailable)
                 {
-                    await Console.Error.WriteLineAsync("Including deactivated accounts and ProfileNotFound responses; missing profiles may be temporary.").ConfigureAwait(false);
+                    await Console.Error.WriteLineAsync("⚠️ Including deactivated accounts and ProfileNotFound responses; missing profiles may be temporary.").ConfigureAwait(false);
                 }
-                await Console.Error.WriteLineAsync("Complete OAuth login in your browser. Press Ctrl+C to cancel.").ConfigureAwait(false);
+                await Console.Error.WriteLineAsync("🔐 Complete OAuth login in your browser. Press Ctrl+C to cancel.").ConfigureAwait(false);
                 OAuthClient.OpenBrowser(loginUri);
                 string callbackData = await callbackServer.WaitForCallbackAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
 
@@ -177,13 +177,13 @@ internal static class Program
                     !await agent.ProcessOAuth2LoginResponse(client, callbackData, cancellationToken).ConfigureAwait(false) ||
                     !agent.IsAuthenticated)
                 {
-                    await Console.Error.WriteLineAsync("OAuth login failed.").ConfigureAwait(false);
+                    await Console.Error.WriteLineAsync("❌ OAuth login failed.").ConfigureAwait(false);
                     return (int)ExitCode.AuthenticationFailed;
                 }
             }
 
-            await Console.Error.WriteLineAsync($"Checking {targets} subscriptions for {agent.Did}...").ConfigureAwait(false);
-            return await FollowScanner.RunAsync(
+            await Console.Error.WriteLineAsync($"🔍 Checking {targets} subscriptions for {agent.Did}...").ConfigureAwait(false);
+            return await SubscriptionCleaner.RunAsync(
                 agent: agent,
                 repo: agent.Did,
                 relay: new Uri("https://bsky.network"),
@@ -197,19 +197,19 @@ internal static class Program
         }
         catch (OAuthException exception)
         {
-            await Console.Error.WriteLineAsync($"OAuth login failed: {exception.Message}").ConfigureAwait(false);
+            await Console.Error.WriteLineAsync($"❌ OAuth login failed: {exception.Message}").ConfigureAwait(false);
             return (int)ExitCode.AuthenticationFailed;
         }
         catch (HttpRequestException exception)
         {
-            await Console.Error.WriteLineAsync($"Network request failed; the scan is incomplete: {exception.Message}").ConfigureAwait(false);
+            await Console.Error.WriteLineAsync($"🌐 Network request failed; the scan is incomplete: {exception.Message}").ConfigureAwait(false);
             return (int)ExitCode.NetworkFailure;
         }
         catch (OperationCanceledException)
         {
             await Console.Error.WriteLineAsync(cancellationToken.IsCancellationRequested
-                ? "Cancelled; the scan is incomplete."
-                : "A request timed out; the scan is incomplete.").ConfigureAwait(false);
+                ? "🛑 Cancelled; the scan is incomplete."
+                : "⏱️ A request timed out; the scan is incomplete.").ConfigureAwait(false);
             return (int)(cancellationToken.IsCancellationRequested ? ExitCode.Cancelled : ExitCode.Timeout);
         }
         finally
@@ -223,7 +223,7 @@ internal static class Program
                 }
                 catch (Exception exception) when (exception is LogoutException or HttpRequestException or OperationCanceledException)
                 {
-                    await Console.Error.WriteLineAsync($"Warning: signing out failed, so the session may not have been revoked: {exception.Message}").ConfigureAwait(false);
+                    await Console.Error.WriteLineAsync($"⚠️ Warning: signing out failed, so the session may not have been revoked: {exception.Message}").ConfigureAwait(false);
                 }
             }
         }

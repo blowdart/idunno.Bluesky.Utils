@@ -18,7 +18,7 @@ using idunno.Bluesky.Record;
 namespace idunno.Bluesky.Cleanup;
 
 /// <summary>Scans selected subscriptions completely before changing any account state.</summary>
-internal static class FollowScanner
+internal static class SubscriptionCleaner
 {
     /// <summary>Previews or removes subscriptions to explicitly unavailable accounts and deleted lists.</summary>
     /// <param name="agent">The authenticated agent.</param>
@@ -50,7 +50,7 @@ internal static class FollowScanner
     {
         if (targets == CleanupTargets.None || (targets & ~CleanupTargets.All) != 0)
         {
-            await errors.WriteLineAsync("Select at least one valid subscription category.").ConfigureAwait(false);
+            await errors.WriteLineAsync("❌ Select at least one valid subscription category.").ConfigureAwait(false);
             return (int)ExitCode.InvalidArguments;
         }
 
@@ -96,7 +96,7 @@ internal static class FollowScanner
         {
             if (progress is not null)
             {
-                await progress.WriteLineAsync("Reading saved-list and labeller preferences...").ConfigureAwait(false);
+                await progress.WriteLineAsync("📥 Reading saved-list and labeller preferences from your PDS...").ConfigureAwait(false);
             }
             AtProtoHttpResult<Preferences> response = await pacer.SendAsync(
                 service: agent.Service,
@@ -105,13 +105,13 @@ internal static class FollowScanner
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             if (!response.Succeeded)
             {
-                await errors.WriteLineAsync($"Cannot read preferences: {response.StatusCode}, {response.AtErrorDetail?.Error}. Scan incomplete.").ConfigureAwait(false);
+                await errors.WriteLineAsync($"❌ Cannot read preferences: {response.StatusCode}, {response.AtErrorDetail?.Error}. Scan incomplete.").ConfigureAwait(false);
                 return (int)ReadFailure(response.StatusCode);
             }
             preferences = response.Result;
             if (!CollectPreferences(preferences, targets, subscriptions))
             {
-                await errors.WriteLineAsync("A saved list has an invalid URI or a non-DID owner. Scan incomplete; no subscriptions changed.").ConfigureAwait(false);
+                await errors.WriteLineAsync("❌ A saved list has an invalid URI or a non-DID owner. Scan incomplete; no subscriptions changed.").ConfigureAwait(false);
                 return (int)ExitCode.IncompleteScan;
             }
         }
@@ -155,7 +155,7 @@ internal static class FollowScanner
         List<IGrouping<Did, Subscription>> accounts = [.. subscriptions.GroupBy(subscription => subscription.Owner)];
         if (progress is not null)
         {
-            await progress.WriteLineAsync($"Collected {subscriptions.Count} subscriptions; checking {accounts.Count} unique accounts.").ConfigureAwait(false);
+            await progress.WriteLineAsync($"📊 Collected {subscriptions.Count} subscriptions; checking {accounts.Count} unique accounts.").ConfigureAwait(false);
         }
         int accountNumber = 0;
         foreach (IGrouping<Did, Subscription> account in accounts)
@@ -164,7 +164,7 @@ internal static class FollowScanner
             Did did = account.Key;
             if (progress is not null && (accountNumber == 1 || accountNumber % 10 == 0 || accountNumber == accounts.Count))
             {
-                await progress.WriteLineAsync($"Checking account {accountNumber} of {accounts.Count}: {did}.").ConfigureAwait(false);
+                await progress.WriteLineAsync($"🔍 Checking account {accountNumber} of {accounts.Count}: {did}.").ConfigureAwait(false);
             }
             StatusCheck status = await CheckAccountAsync(
                 agent: agent,
@@ -198,7 +198,7 @@ internal static class FollowScanner
                     {
                         if (progress is not null)
                         {
-                            await progress.WriteLineAsync($"Checking list {listUri} on its owner's server...").ConfigureAwait(false);
+                            await progress.WriteLineAsync($"🔍 Checking list {listUri} on its owner's server...").ConfigureAwait(false);
                         }
                         if (!services.TryGetValue(did, out Uri? service))
                         {
@@ -215,7 +215,7 @@ internal static class FollowScanner
                     }
                     if (list.State == CheckState.RateLimited)
                     {
-                        await errors.WriteLineAsync("List requests remain rate limited; scan stopped before changing subscriptions.").ConfigureAwait(false);
+                        await errors.WriteLineAsync("🛑 List requests remain rate limited; scan stopped before changing subscriptions.").ConfigureAwait(false);
                         return (int)ExitCode.RateLimited;
                     }
                     if (list.State == CheckState.ListDeleted)
@@ -253,18 +253,18 @@ internal static class FollowScanner
         string leftAlone = $"{Entries(notRemoved)} left alone ({Entries(unknown)} because their status is unknown)";
         if (dryRun)
         {
-            await output.WriteLineAsync($"Dry run: nothing was changed. {Entries(candidates)} subscriptions would be removed; {leftAlone}.").ConfigureAwait(false);
+            await output.WriteLineAsync($"🧪 Dry run: nothing was changed. {Entries(candidates)} subscriptions would be removed; {leftAlone}.").ConfigureAwait(false);
             return (int)completed;
         }
         if (candidates.Count == 0)
         {
-            await output.WriteLineAsync($"Nothing to remove. {leftAlone}.").ConfigureAwait(false);
+            await output.WriteLineAsync($"✅ Nothing to remove. {leftAlone}.").ConfigureAwait(false);
             return (int)completed;
         }
         if (candidates.Any(item => item.RecordUri is not null && item.Cid is null) ||
             !agent.IsAuthenticated || agent.Did != repo)
         {
-            await errors.WriteLineAsync("Cleanup refused: a subscription record has no CID, or the signed-in account does not match the scanned account. Nothing was changed.").ConfigureAwait(false);
+            await errors.WriteLineAsync("🛑 Cleanup refused: a subscription record has no CID, or the signed-in account does not match the scanned account. Nothing was changed.").ConfigureAwait(false);
             return (int)ExitCode.CleanupRefused;
         }
 
@@ -277,7 +277,7 @@ internal static class FollowScanner
             {
                 if (progress is not null)
                 {
-                    await progress.WriteLineAsync("Updating saved-list and labeller preferences...").ConfigureAwait(false);
+                    await progress.WriteLineAsync("⚙️ Updating saved-list and labeller preferences...").ConfigureAwait(false);
                 }
                 // putPreferences replaces the whole set, so every attempt, including a retry after a rate-limit
                 // cooldown, is made against a fresh read that still matches the scanned preferences.
@@ -292,19 +292,19 @@ internal static class FollowScanner
                         cancellationToken: cancellationToken).ConfigureAwait(false);
                     if (!latest.Succeeded)
                     {
-                        await errors.WriteLineAsync($"Cannot recheck preferences: {latest.StatusCode}, {latest.AtErrorDetail?.Error}. No subscriptions changed.").ConfigureAwait(false);
+                        await errors.WriteLineAsync($"❌ Cannot recheck preferences: {latest.StatusCode}, {latest.AtErrorDetail?.Error}. No subscriptions changed.").ConfigureAwait(false);
                         return (int)ReadFailure(latest.StatusCode);
                     }
                     if (!JsonNode.DeepEquals(SerializePreferences(preferences), SerializePreferences(latest.Result)))
                     {
                         await errors.WriteLineAsync(attempt == 0
-                            ? "Cleanup refused: preferences changed during the scan. No subscriptions changed; scan again."
-                            : "Cleanup refused: preferences changed while waiting for the rate limit. No subscriptions changed; scan again.").ConfigureAwait(false);
+                            ? "🛑 Cleanup refused: preferences changed during the scan. No subscriptions changed; scan again."
+                            : "🛑 Cleanup refused: preferences changed while waiting for the rate limit. No subscriptions changed; scan again.").ConfigureAwait(false);
                         return (int)ExitCode.CleanupRefused;
                     }
                     if (attempt != 0)
                     {
-                        await errors.WriteLineAsync($"Preferences are unchanged; retrying the preference update ({attempt} of {maxPreferenceRetries}).").ConfigureAwait(false);
+                        await errors.WriteLineAsync($"🔁 Preferences are unchanged; retrying the preference update ({attempt} of {maxPreferenceRetries}).").ConfigureAwait(false);
                     }
 
                     List<Preference> updated = RemovePreferences(latest.Result, preferenceCandidates);
@@ -318,11 +318,11 @@ internal static class FollowScanner
                     {
                         break;
                     }
-                    await errors.WriteLineAsync("The preference update was rate-limited. Waiting for the cooldown, then rechecking your preferences before retrying.").ConfigureAwait(false);
+                    await errors.WriteLineAsync("⏳ The preference update was rate-limited. Waiting for the cooldown, then rechecking your preferences before retrying.").ConfigureAwait(false);
                 }
                 if (!result.Succeeded)
                 {
-                    await errors.WriteLineAsync($"Preference update failed: {result.StatusCode}, {result.AtErrorDetail?.Error}. No cleanup operations confirmed; scan again.").ConfigureAwait(false);
+                    await errors.WriteLineAsync($"❌ Preference update failed: {result.StatusCode}, {result.AtErrorDetail?.Error}. No cleanup operations confirmed; scan again.").ConfigureAwait(false);
                     return (int)WriteFailure(result.StatusCode, ExitCode.PreferenceUpdateFailed);
                 }
                 changed += preferenceCandidates.Count;
@@ -332,7 +332,7 @@ internal static class FollowScanner
                 currentOperation = $"deleting {subscription.RecordUri}";
                 if (progress is not null)
                 {
-                    await progress.WriteLineAsync($"Removing subscription record {subscription.RecordUri}...").ConfigureAwait(false);
+                    await progress.WriteLineAsync($"🗑️ Removing subscription record {subscription.RecordUri}...").ConfigureAwait(false);
                 }
                 AtProtoHttpResult<DeleteResult> result = await pacer.SendAsync(
                     service: agent.Service,
@@ -344,7 +344,7 @@ internal static class FollowScanner
                     cancellationToken: cancellationToken).ConfigureAwait(false);
                 if (!result.Succeeded)
                 {
-                    await errors.WriteLineAsync($"Could not delete {subscription.RecordUri}: {result.StatusCode}, {result.AtErrorDetail?.Error}: {result.AtErrorDetail?.Message}. Cleanup stopped after {changed} confirmed subscription changes.").ConfigureAwait(false);
+                    await errors.WriteLineAsync($"❌ Could not delete {subscription.RecordUri}: {result.StatusCode}, {result.AtErrorDetail?.Error}: {result.AtErrorDetail?.Message}. Cleanup stopped after {changed} confirmed subscription changes.").ConfigureAwait(false);
                     return (int)WriteFailure(result.StatusCode);
                 }
                 changed++;
@@ -355,7 +355,7 @@ internal static class FollowScanner
                 currentOperation = $"unmuting {listUri}";
                 if (progress is not null)
                 {
-                    await progress.WriteLineAsync($"Clearing list mute {listUri}...").ConfigureAwait(false);
+                    await progress.WriteLineAsync($"🔕 Clearing list mute {listUri}...").ConfigureAwait(false);
                 }
                 AtProtoHttpResult<EmptyResponse> result = await pacer.SendAsync(
                     service: agent.Service,
@@ -364,7 +364,7 @@ internal static class FollowScanner
                     cancellationToken: cancellationToken).ConfigureAwait(false);
                 if (!result.Succeeded)
                 {
-                    await errors.WriteLineAsync($"Could not unmute {listUri}: {result.StatusCode}, {result.AtErrorDetail?.Error}. Cleanup stopped after {changed} confirmed subscription changes.").ConfigureAwait(false);
+                    await errors.WriteLineAsync($"❌ Could not unmute {listUri}: {result.StatusCode}, {result.AtErrorDetail?.Error}. Cleanup stopped after {changed} confirmed subscription changes.").ConfigureAwait(false);
                     return (int)WriteFailure(result.StatusCode, ExitCode.UnmuteFailed);
                 }
                 if (observedMutes.Contains(listUri))
@@ -373,22 +373,22 @@ internal static class FollowScanner
                 }
                 else
                 {
-                    await output.WriteLineAsync($"Cleared possible orphaned mute for {listUri}; previous mute state unavailable.").ConfigureAwait(false);
+                    await output.WriteLineAsync($"🔕 Cleared possible orphaned mute for {listUri}; previous mute state unavailable.").ConfigureAwait(false);
                 }
             }
         }
         catch (HttpRequestException exception)
         {
-            await errors.WriteLineAsync($"Network failure {currentOperation}: {exception.Message}. Cleanup stopped after {changed} confirmed changes; the current operation's outcome is unknown.").ConfigureAwait(false);
+            await errors.WriteLineAsync($"🌐 Network failure {currentOperation}: {exception.Message}. Cleanup stopped after {changed} confirmed changes; the current operation's outcome is unknown.").ConfigureAwait(false);
             return (int)ExitCode.NetworkFailure;
         }
         catch (OperationCanceledException)
         {
-            await errors.WriteLineAsync($"Cleanup interrupted {currentOperation} after {changed} confirmed changes; the current operation's outcome may be unknown.").ConfigureAwait(false);
+            await errors.WriteLineAsync($"🛑 Cleanup interrupted {currentOperation} after {changed} confirmed changes; the current operation's outcome may be unknown.").ConfigureAwait(false);
             return (int)(cancellationToken.IsCancellationRequested ? ExitCode.Cancelled : ExitCode.Timeout);
         }
 
-        await output.WriteLineAsync($"Removed {Entries(candidates)} subscriptions for {matched} accounts ({changed} records or settings changed). {leftAlone}.").ConfigureAwait(false);
+        await output.WriteLineAsync($"✅ Removed {Entries(candidates)} subscriptions for {matched} accounts ({changed} records or settings changed). {leftAlone}.").ConfigureAwait(false);
         return (int)completed;
     }
 
@@ -430,7 +430,7 @@ internal static class FollowScanner
         int recordsRead = 0;
         if (progress is not null)
         {
-            await progress.WriteLineAsync($"Reading {title} from your PDS...").ConfigureAwait(false);
+            await progress.WriteLineAsync($"📥 Reading {title} from your PDS...").ConfigureAwait(false);
         }
         do
         {
@@ -446,7 +446,7 @@ internal static class FollowScanner
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             if (!page.Succeeded)
             {
-                await errors.WriteLineAsync($"Cannot read {collection}; scan incomplete: {page.StatusCode}, {page.AtErrorDetail?.Error}: {page.AtErrorDetail?.Message}").ConfigureAwait(false);
+                await errors.WriteLineAsync($"❌ Cannot read {collection}; scan incomplete: {page.StatusCode}, {page.AtErrorDetail?.Error}: {page.AtErrorDetail?.Message}").ConfigureAwait(false);
                 return ReadFailure(page.StatusCode);
             }
             try
@@ -469,7 +469,7 @@ internal static class FollowScanner
 
                     if (!entry.TryGetProperty("cid", out JsonElement cid) || cid.ValueKind == JsonValueKind.Null)
                     {
-                        await errors.WriteLineAsync($"A {collection} record has no CID; no subscriptions changed.").ConfigureAwait(false);
+                        await errors.WriteLineAsync($"❌ A {collection} record has no CID; no subscriptions changed.").ConfigureAwait(false);
                         return dryRun ? ExitCode.IncompleteScan : ExitCode.CleanupRefused;
                     }
 
@@ -480,7 +480,7 @@ internal static class FollowScanner
                         recordType.ValueKind != JsonValueKind.String ||
                         recordType.GetString() != collection)
                     {
-                        await errors.WriteLineAsync($"A {collection} record has a missing or different $type; no subscriptions changed.").ConfigureAwait(false);
+                        await errors.WriteLineAsync($"❌ A {collection} record has a missing or different $type; no subscriptions changed.").ConfigureAwait(false);
                         return dryRun ? ExitCode.IncompleteScan : ExitCode.CleanupRefused;
                     }
 
@@ -495,7 +495,7 @@ internal static class FollowScanner
                     if (record is null || subscription is null || !record.Uri.Authority.Equals(repo) ||
                         record.Uri.Collection?.ToString() != collection || record.Uri.RecordKey is null)
                     {
-                        await errors.WriteLineAsync($"Invalid subscription record {record?.Uri}; no subscriptions changed.").ConfigureAwait(false);
+                        await errors.WriteLineAsync($"❌ Invalid subscription record {record?.Uri}; no subscriptions changed.").ConfigureAwait(false);
                         return dryRun ? ExitCode.IncompleteScan : ExitCode.CleanupRefused;
                     }
                     subscriptions.Add(subscription with { RecordUri = record.Uri, Cid = record.HasCid ? record.Cid : null });
@@ -514,17 +514,17 @@ internal static class FollowScanner
             }
             catch (JsonException exception)
             {
-                await errors.WriteLineAsync($"Cannot read {collection}; scan incomplete: {exception.Message}").ConfigureAwait(false);
+                await errors.WriteLineAsync($"❌ Cannot read {collection}; scan incomplete: {exception.Message}").ConfigureAwait(false);
                 return ExitCode.IncompleteScan;
             }
             pageNumber++;
             if (progress is not null)
             {
-                await progress.WriteLineAsync($"Read page {pageNumber} of {title} ({recordsRead} records so far).").ConfigureAwait(false);
+                await progress.WriteLineAsync($"📄 Read page {pageNumber} of {title} ({recordsRead} records so far).").ConfigureAwait(false);
             }
             if (!string.IsNullOrEmpty(cursor) && !cursors.Add(cursor))
             {
-                await errors.WriteLineAsync("The PDS repeated a cursor; scan incomplete.").ConfigureAwait(false);
+                await errors.WriteLineAsync("❌ The PDS repeated a cursor; scan incomplete.").ConfigureAwait(false);
                 return ExitCode.IncompleteScan;
             }
         }
@@ -611,7 +611,7 @@ internal static class FollowScanner
         int pageNumber = 0;
         if (progress is not null)
         {
-            await progress.WriteLineAsync("Reading visible moderation-list mutes...").ConfigureAwait(false);
+            await progress.WriteLineAsync("📥 Reading visible moderation-list mutes from the Bluesky AppView...").ConfigureAwait(false);
         }
         do
         {
@@ -622,14 +622,14 @@ internal static class FollowScanner
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             if (!page.Succeeded)
             {
-                await errors.WriteLineAsync($"Cannot read list mutes: {page.StatusCode}, {page.AtErrorDetail?.Error}. Scan incomplete.").ConfigureAwait(false);
+                await errors.WriteLineAsync($"❌ Cannot read list mutes: {page.StatusCode}, {page.AtErrorDetail?.Error}. Scan incomplete.").ConfigureAwait(false);
                 return ReadFailure(page.StatusCode);
             }
             foreach (ListView list in page.Result)
             {
                 if (!TryGetListOwner(list.Uri, out Did? owner) || owner != list.Creator.Did)
                 {
-                    await errors.WriteLineAsync($"Invalid muted list {list.Uri}; scan incomplete.").ConfigureAwait(false);
+                    await errors.WriteLineAsync($"❌ Invalid muted list {list.Uri}; scan incomplete.").ConfigureAwait(false);
                     return ExitCode.IncompleteScan;
                 }
                 if (seen.Add(list.Uri))
@@ -640,12 +640,12 @@ internal static class FollowScanner
             pageNumber++;
             if (progress is not null)
             {
-                await progress.WriteLineAsync($"Read page {pageNumber} of visible moderation-list mutes ({seen.Count} so far).").ConfigureAwait(false);
+                await progress.WriteLineAsync($"📄 Read page {pageNumber} of visible moderation-list mutes ({seen.Count} so far).").ConfigureAwait(false);
             }
             cursor = page.Result.Cursor;
             if (!string.IsNullOrEmpty(cursor) && !cursors.Add(cursor))
             {
-                await errors.WriteLineAsync("The AppView repeated a list-mute cursor; scan incomplete.").ConfigureAwait(false);
+                await errors.WriteLineAsync("❌ The AppView repeated a list-mute cursor; scan incomplete.").ConfigureAwait(false);
                 return ExitCode.IncompleteScan;
             }
         }
@@ -686,7 +686,7 @@ internal static class FollowScanner
             cancellationToken: cancellationToken).ConfigureAwait(false);
         if (profile.StatusCode == HttpStatusCode.TooManyRequests)
         {
-            await errors.WriteLineAsync("Profile requests remain rate limited; scan stopped before changing subscriptions.").ConfigureAwait(false);
+            await errors.WriteLineAsync("🛑 Profile requests remain rate limited; scan stopped before changing subscriptions.").ConfigureAwait(false);
             return new(CheckState.RateLimited, string.Empty);
         }
         if (profile.Succeeded && profile.Result.Did != did)
@@ -708,7 +708,7 @@ internal static class FollowScanner
             cancellationToken: cancellationToken).ConfigureAwait(false);
         if (status.StatusCode == HttpStatusCode.TooManyRequests)
         {
-            await errors.WriteLineAsync("Relay requests remain rate limited; scan stopped before changing subscriptions.").ConfigureAwait(false);
+            await errors.WriteLineAsync("🛑 Relay requests remain rate limited; scan stopped before changing subscriptions.").ConfigureAwait(false);
             return new(CheckState.RateLimited, string.Empty);
         }
         bool relayAnswered = status.Succeeded && status.Result.Did == did;
@@ -834,10 +834,10 @@ internal static class FollowScanner
         }
         (CleanupTargets Target, string Title, string[] Kinds)[] sections =
         [
-            (CleanupTargets.Follows, "Follows", ["follow"]),
-            (CleanupTargets.Blocks, "Blocks", ["block"]),
-            (CleanupTargets.Lists, "Lists", ["saved list", "blocked list", "muted list"]),
-            (CleanupTargets.Labellers, "Labellers", ["labeller"])
+            (CleanupTargets.Follows, "👥 Follows", ["follow"]),
+            (CleanupTargets.Blocks, "🚫 Blocks", ["block"]),
+            (CleanupTargets.Lists, "📋 Lists", ["saved list", "blocked list", "muted list"]),
+            (CleanupTargets.Labellers, "🏷️ Labellers", ["labeller"])
         ];
         foreach ((CleanupTargets target, string title, string[] kinds) in sections.Where(section => targets.HasFlag(section.Target)))
         {
@@ -846,25 +846,25 @@ internal static class FollowScanner
             int checkedCount = Entries(subscriptions.Where(item => kinds.Contains(item.Kind)));
             await output.WriteLineAsync().ConfigureAwait(false);
             await output.WriteLineAsync($"{title}: {checkedCount} checked").ConfigureAwait(false);
-            List<(string Action, string Target, string Reason)> lines =
+            List<(string Icon, string Action, string Target, string Reason)> lines =
             [
-                .. remove.Select(group => ($"{(dryRun ? "Would" : "Will")} {Verb(group.First().Kind)}", Describe(group.First(), names), Reason(group))),
-                .. keep.Select(group => ("Not removing", Describe(group.First(), names), Reason(group)))
+                .. remove.Select(group => ("🧹", $"{(dryRun ? "Would" : "Will")} {Verb(group.First().Kind)}", Describe(group.First(), names), Reason(group))),
+                .. keep.Select(group => ("✋", "Not removing", Describe(group.First(), names), Reason(group)))
             ];
             int width = lines.Count == 0 ? 0 : lines.Max(line => line.Action.Length);
-            foreach ((string action, string subject, string reason) in lines)
+            foreach ((string icon, string action, string subject, string reason) in lines)
             {
-                await output.WriteLineAsync($"  {action.PadRight(width)}  {subject}: {reason}.").ConfigureAwait(false);
+                await output.WriteLineAsync($"  {icon} {action.PadRight(width)}  {subject}: {reason}.").ConfigureAwait(false);
             }
             if (target == CleanupTargets.Lists)
             {
                 if (deletedLists != 0)
                 {
-                    await output.WriteLineAsync($"  {deletedLists} deleted lists found. Any leftover mute of these lists is also cleared; Bluesky does not report whether one existed.").ConfigureAwait(false);
+                    await output.WriteLineAsync($"  ℹ️ {deletedLists} deleted lists found. Any leftover mute of these lists is also cleared; Bluesky does not report whether one existed.").ConfigureAwait(false);
                 }
-                await output.WriteLineAsync("  Note: Bluesky does not report mutes of deleted lists, so a deleted list that is only muted cannot be found.").ConfigureAwait(false);
+                await output.WriteLineAsync("  ℹ️ Note: Bluesky does not report mutes of deleted lists, so a deleted list that is only muted cannot be found.").ConfigureAwait(false);
             }
-            await output.WriteLineAsync($"  {remove.Count} to remove, {keep.Count} not removed, {checkedCount - remove.Count - keep.Count} fine.").ConfigureAwait(false);
+            await output.WriteLineAsync($"  📊 {remove.Count} to remove, {keep.Count} not removed, {checkedCount - remove.Count - keep.Count} fine.").ConfigureAwait(false);
         }
         await output.WriteLineAsync().ConfigureAwait(false);
     }
