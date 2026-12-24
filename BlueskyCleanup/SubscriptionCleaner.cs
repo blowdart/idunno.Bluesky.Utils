@@ -23,7 +23,7 @@ internal static class SubscriptionCleaner
     // Normal request pacing is 200 ms; a longer wait before a preference write means a recheck started a cooldown.
     private static readonly TimeSpan s_maxRecheckToWriteDelay = TimeSpan.FromSeconds(1);
 
-    /// <summary>Previews or removes subscriptions to explicitly unavailable accounts and deleted lists.</summary>
+    /// <summary>Previews or removes subscriptions to unavailable accounts and deleted lists.</summary>
     /// <param name="agent">The authenticated agent.</param>
     /// <param name="repo">The subscription owner's DID.</param>
     /// <param name="relay">The relay to query for repository status.</param>
@@ -155,9 +155,9 @@ internal static class SubscriptionCleaner
 
         using DidHandleCache handles = new();
         handleResolver ??= handles;
-        pdsResolver ??= agent.ResolvePds;
-        Dictionary<Did, Uri?> services = [];
+        pdsResolver ??= (did, token) => ResolveDidPdsAsync(agent, did, token);
         Dictionary<AtUri, StatusCheck> lists = [];
+        HashSet<AtUri> deletedLists = [];
         List<Subscription> candidates = [];
         List<Subscription> notRemoved = [];
         List<Subscription> unknown = [];
@@ -171,6 +171,10 @@ internal static class SubscriptionCleaner
         {
             accountNumber++;
             Did did = account.Key;
+            Task<Uri?>? serviceResolution = null;
+            Task<Uri?> GetOwnerPdsAsync() =>
+                serviceResolution ??= ResolveOwnerPdsAsync(pdsResolver, did, errors, cancellationToken);
+
             if (progress is not null && (accountNumber == 1 || accountNumber % 10 == 0 || accountNumber == accounts.Count))
             {
                 await progress.WriteLineAsync($"🔍 Checking account {accountNumber} of {accounts.Count} ({did})...").ConfigureAwait(false);
@@ -179,6 +183,7 @@ internal static class SubscriptionCleaner
                 agent: agent,
                 did: did,
                 relay: relay,
+                resolveOwnerPds: GetOwnerPdsAsync,
                 pacer: pacer,
                 errors: errors,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -192,13 +197,11 @@ internal static class SubscriptionCleaner
             {
                 if (removeAccount)
                 {
+                    if (status.State == CheckState.Deleted && subscription.ListUri is AtUri deletedList)
+                    {
+                        deletedLists.Add(deletedList);
+                    }
                     candidates.Add(subscription with { Reason = status.Description });
-                    continue;
-                }
-                if (status.State == CheckState.Unknown)
-                {
-                    notRemoved.Add(subscription with { Reason = status.Description });
-                    unknown.Add(subscription);
                     continue;
                 }
                 if (subscription.ListUri is AtUri listUri)
@@ -209,15 +212,10 @@ internal static class SubscriptionCleaner
                         {
                             await progress.WriteLineAsync($"🔍 Checking list {listUri} on its owner's server...").ConfigureAwait(false);
                         }
-                        if (!services.TryGetValue(did, out Uri? service))
-                        {
-                            service = await pdsResolver(did, cancellationToken).ConfigureAwait(false);
-                            services.Add(did, service);
-                        }
                         list = await CheckListAsync(
                             agent: agent,
                             uri: listUri,
-                            service: service,
+                            service: await GetOwnerPdsAsync().ConfigureAwait(false),
                             pacer: pacer,
                             cancellationToken: cancellationToken).ConfigureAwait(false);
                         lists.Add(listUri, list);
@@ -229,24 +227,29 @@ internal static class SubscriptionCleaner
                     }
                     if (list.State == CheckState.ListDeleted)
                     {
+                        deletedLists.Add(listUri);
                         candidates.Add(subscription with { Reason = list.Description });
                         continue;
                     }
-                    if (list.State == CheckState.Unknown && !unavailable)
+                    if (list.State == CheckState.Unknown && status.State != CheckState.Unknown && !unavailable)
                     {
                         notRemoved.Add(subscription with { Reason = list.Description });
                         unknown.Add(subscription);
                         continue;
                     }
                 }
-                if (unavailable)
+                if (status.State == CheckState.Unknown)
+                {
+                    notRemoved.Add(subscription with { Reason = status.Description });
+                    unknown.Add(subscription);
+                }
+                else if (unavailable)
                 {
                     notRemoved.Add(subscription with { Reason = $"{status.Description}. Rerun with --include-unavailable to remove it" });
                 }
             }
         }
 
-        HashSet<AtUri> deletedLists = [.. lists.Where(item => item.Value.State == CheckState.ListDeleted).Select(item => item.Key)];
         await WriteReportAsync(
             subscriptions: subscriptions,
             candidates: candidates,
@@ -760,6 +763,7 @@ internal static class SubscriptionCleaner
     /// <param name="agent">The agent providing the HTTP client.</param>
     /// <param name="did">The account DID.</param>
     /// <param name="relay">The relay service.</param>
+    /// <param name="resolveOwnerPds">Resolves the current owner PDS once for this account.</param>
     /// <param name="pacer">The shared request pacer.</param>
     /// <param name="errors">The diagnostic destination.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
@@ -768,6 +772,7 @@ internal static class SubscriptionCleaner
         BlueskyAgent agent,
         Did did,
         Uri relay,
+        Func<Task<Uri?>> resolveOwnerPds,
         RequestPacer pacer,
         TextWriter errors,
         CancellationToken cancellationToken)
@@ -830,12 +835,18 @@ internal static class SubscriptionCleaner
         }
         if (!(relayAnswered && !status.Result!.Active))
         {
-            if (profile.AtErrorDetail?.Error == "ProfileNotFound")
+            bool relayHasNoRepo = IsRepoNotFound(status);
+            if (profile.AtErrorDetail?.Error == "ProfileNotFound" ||
+                (profile.StatusCode == HttpStatusCode.BadRequest &&
+                 profile.AtErrorDetail is { Error: "InvalidRequest", Message: "Profile not found" }))
             {
+                if (relayHasNoRepo)
+                {
+                    return await CheckMissingRepoAsync(
+                        agent, did, relay, resolveOwnerPds, pacer, errors, cancellationToken).ConfigureAwait(false);
+                }
                 return new(CheckState.ProfileNotFound, "Profile not found (Bluesky AppView)");
             }
-            bool relayHasNoRepo = status.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound &&
-                status.AtErrorDetail?.Error == "RepoNotFound";
             if (profile.Succeeded && ((relayAnswered && status.Result!.Active) || relayHasNoRepo))
             {
                 return new(CheckState.Available, string.Empty);
@@ -849,6 +860,101 @@ internal static class SubscriptionCleaner
             ? (status.Result!.Active ? "account active" : $"account inactive with unrecognised status '{status.Result.Status}'")
             : $"status request failed ({(int)status.StatusCode} {status.AtErrorDetail?.Error})".Replace(" )", ")", StringComparison.Ordinal);
         return new(CheckState.Unknown, $"Status unknown, so left alone. Bluesky AppView: {profileText}; relay: {relayText}");
+    }
+
+    private static bool IsRepoNotFound(AtProtoHttpResult<RepoHostingStatus> result) =>
+        result.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound &&
+        result.AtErrorDetail?.Error == "RepoNotFound";
+
+    private static async Task<Uri?> ResolveDidPdsAsync(BlueskyAgent agent, Did did, CancellationToken cancellationToken)
+    {
+        DidDocument? document = await agent.ResolveDidDocument(did, cancellationToken).ConfigureAwait(false);
+        if (document is null || document.Id != did)
+        {
+            return null;
+        }
+        const string pdsFragment = "#atproto_pds";
+        string qualifiedPdsId = $"{did}{pdsFragment}";
+        Uri? service = document.Services?.FirstOrDefault(entry =>
+            entry.Type == "AtprotoPersonalDataServer" && (entry.Id == pdsFragment || entry.Id == qualifiedPdsId))?.ServiceEndpoint;
+        return service is { IsAbsoluteUri: true } &&
+            (service.Scheme == Uri.UriSchemeHttps || (service.Scheme == Uri.UriSchemeHttp && service.IsLoopback))
+            ? service
+            : null;
+    }
+
+    private static async Task<Uri?> ResolveOwnerPdsAsync(
+        Func<Did, CancellationToken, Task<Uri?>> resolver,
+        Did did,
+        TextWriter errors,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await resolver(did, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException exception)
+        {
+            await errors.WriteLineAsync($"🌐 Could not resolve the server for {did}: {exception.Message}").ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            await errors.WriteLineAsync($"🌐 Resolving the server for {did} timed out.").ConfigureAwait(false);
+        }
+        return null;
+    }
+
+    private static async Task<StatusCheck> CheckMissingRepoAsync(
+        BlueskyAgent agent,
+        Did did,
+        Uri relay,
+        Func<Task<Uri?>> resolveOwnerPds,
+        RequestPacer pacer,
+        TextWriter errors,
+        CancellationToken cancellationToken)
+    {
+        const string unknown = "Status unknown, so left alone. Bluesky AppView: profile not found; relay: RepoNotFound";
+        Uri? service = await resolveOwnerPds().ConfigureAwait(false);
+        if (service is null)
+        {
+            return new(CheckState.Unknown, $"{unknown}; the owner's server could not be found");
+        }
+        if (Uri.Compare(service, relay, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped, StringComparison.OrdinalIgnoreCase) == 0)
+        {
+            return new(CheckState.Unknown, $"{unknown}; the owner's server is the same as the relay");
+        }
+
+        AtProtoHttpResult<RepoHostingStatus> result;
+        try
+        {
+            result = await pacer.SendAsync(
+                service: service,
+                send: () => AtProtoServer.GetRepoStatus(did: did, service: service, httpClient: agent.HttpClient, cancellationToken: cancellationToken),
+                isDelete: false,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException exception)
+        {
+            return new(CheckState.Unknown, $"{unknown}; owner's server: {exception.Message}");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new(CheckState.Unknown, $"{unknown}; owner's server: status request timed out");
+        }
+        if (result.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            await errors.WriteLineAsync("🛑 Owner server status requests remain rate limited; scan stopped before changing subscriptions.").ConfigureAwait(false);
+            return new(CheckState.RateLimited, string.Empty);
+        }
+        if (IsRepoNotFound(result))
+        {
+            return new(CheckState.Deleted, "Account deleted (owner's server and relay: RepoNotFound)");
+        }
+        if (result.Succeeded && result.Result.Did == did && result.Result.Active)
+        {
+            return new(CheckState.ProfileNotFound, "Profile not found (Bluesky AppView)");
+        }
+        return new(CheckState.Unknown, $"{unknown}; owner's server did not confirm deletion ({(int)result.StatusCode} {result.AtErrorDetail?.Error})".Replace(" )", ")", StringComparison.Ordinal));
     }
 
     /// <summary>Confirms a deleted list from its owner's PDS, not an AppView indexing failure.</summary>
@@ -871,20 +977,32 @@ internal static class SubscriptionCleaner
         {
             return new(CheckState.Unknown, "Status unknown, so left alone: the list owner's server could not be found");
         }
-        AtProtoHttpResult<AtProtoRepositoryRecord<idunno.Bluesky.Graph.List>> result = await pacer.SendAsync(
-            service: service,
-            send: () => AtProtoServer.GetRecord<idunno.Bluesky.Graph.List>(
-                repo: uri.Authority,
-                collection: uri.Collection!,
-                rKey: uri.RecordKey!,
-                cid: null,
+        AtProtoHttpResult<AtProtoRepositoryRecord<idunno.Bluesky.Graph.List>> result;
+        try
+        {
+            result = await pacer.SendAsync(
                 service: service,
-                accessCredentials: null,
-                httpClient: agent.HttpClient,
-                jsonSerializerOptions: BlueskyServer.BlueskyJsonSerializerOptions,
-                cancellationToken: cancellationToken),
-            isDelete: false,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+                send: () => AtProtoServer.GetRecord<idunno.Bluesky.Graph.List>(
+                    repo: uri.Authority,
+                    collection: uri.Collection!,
+                    rKey: uri.RecordKey!,
+                    cid: null,
+                    service: service,
+                    accessCredentials: null,
+                    httpClient: agent.HttpClient,
+                    jsonSerializerOptions: BlueskyServer.BlueskyJsonSerializerOptions,
+                    cancellationToken: cancellationToken),
+                isDelete: false,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException exception)
+        {
+            return new(CheckState.Unknown, $"Status unknown, so left alone: the list owner's server could not be reached ({exception.Message})");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new(CheckState.Unknown, "Status unknown, so left alone: the list request to the owner's server timed out");
+        }
         if (result.StatusCode == HttpStatusCode.TooManyRequests)
         {
             return new(CheckState.RateLimited, string.Empty);
@@ -958,7 +1076,8 @@ internal static class SubscriptionCleaner
             {
                 if (deletedLists != 0)
                 {
-                    await output.WriteLineAsync($"  ℹ️ {deletedLists} deleted lists found. Any leftover mute of these lists is also cleared; Bluesky does not report whether one existed.").ConfigureAwait(false);
+                    string listCount = deletedLists == 1 ? "1 deleted list" : $"{deletedLists} deleted lists";
+                    await output.WriteLineAsync($"  ℹ️ {listCount} found. Cleanup {(dryRun ? "would also try" : "will also try")} to clear any leftover mutes for these lists; Bluesky does not report whether they exist.").ConfigureAwait(false);
                 }
                 await output.WriteLineAsync("  ℹ️ Note: Bluesky does not report mutes of deleted lists, so a deleted list that is only muted cannot be found.").ConfigureAwait(false);
             }
@@ -995,7 +1114,7 @@ internal static class SubscriptionCleaner
         "follow" => "unfollow",
         "block" => "unblock",
         "saved list" => "unsave list",
-        "blocked list" => "unblock list",
+        "blocked list" => "delete subscription to block list",
         "muted list" => "unmute list",
         "labeller" => "unsubscribe from labeller",
         _ => $"remove {kind}"
