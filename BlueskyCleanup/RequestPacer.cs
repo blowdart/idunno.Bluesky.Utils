@@ -20,19 +20,24 @@ internal sealed class RequestPacer(TimeProvider timeProvider, TextWriter errors,
     /// <summary>Signals that a delay timer has been registered, allowing deterministic fake-clock tests.</summary>
     internal event Action<TimeSpan>? DelayScheduled;
 
-    /// <summary>Sends a paced request and retries only explicit HTTP 429 responses, at most three times.</summary>
+    /// <summary>Sends a paced request and retries only explicit HTTP 429 responses, at most <paramref name="maxRetries"/> times.</summary>
     /// <typeparam name="T">The response model.</typeparam>
     /// <param name="service">The destination whose quota applies.</param>
     /// <param name="send">The operation to execute after the quota wait.</param>
     /// <param name="isDelete"><see langword="true"/> to apply the additional deletion cadence.</param>
     /// <param name="cancellationToken">The cancellation token for waiting and sending.</param>
+    /// <param name="maxRetries">
+    /// The number of HTTP 429 retries. Use zero for writes that are only valid against the state checked before the first attempt.
+    /// </param>
     /// <returns>The response, including a final HTTP 429 if the retry budget is exhausted.</returns>
     internal async Task<AtProtoHttpResult<T>> SendAsync<T>(
         Uri service,
         Func<Task<AtProtoHttpResult<T>>> send,
         bool isDelete,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int maxRetries = 3)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
         string origin = service.GetLeftPart(UriPartial.Authority);
         for (int attempt = 0; ; attempt++)
         {
@@ -128,11 +133,11 @@ internal sealed class RequestPacer(TimeProvider timeProvider, TextWriter errors,
                 await errors.WriteLineAsync($"Rate-limit cooldown for {origin} until {cooldown:O}.").ConfigureAwait(false);
             }
 
-            if (result.StatusCode != HttpStatusCode.TooManyRequests || attempt == 3)
+            if (result.StatusCode != HttpStatusCode.TooManyRequests || attempt == maxRetries)
             {
                 return result;
             }
-            await errors.WriteLineAsync($"HTTP 429 from {origin}; retry {attempt + 1} of 3 after the cooldown.").ConfigureAwait(false);
+            await errors.WriteLineAsync($"HTTP 429 from {origin}; retry {attempt + 1} of {maxRetries} after the cooldown.").ConfigureAwait(false);
         }
     }
 

@@ -326,6 +326,8 @@ public class TakenDownFollowsTests
     [InlineData("repeatedCursor")]
     [InlineData("wrongRepo")]
     [InlineData("missingCid")]
+    [InlineData("wrongType")]
+    [InlineData("missingType")]
     [InlineData("malformedPage")]
     [InlineData("deleteFailure")]
     public async Task IncompleteScansDoNotDeleteAndFailedDeletesAreNotReportedAsSuccessful(string failure)
@@ -344,6 +346,14 @@ public class TakenDownFollowsTests
                     follow = follow.Replace($"""
                         "cid":"{RecordCid}",
                         """, "", StringComparison.Ordinal);
+                }
+                else if (failure is "wrongType" or "missingType")
+                {
+                    // A follow-shaped row whose discriminator says it is something else, or nothing at all.
+                    follow = follow.Replace(
+                        "\"$type\":\"app.bsky.graph.follow\",",
+                        failure == "wrongType" ? "\"$type\":\"app.bsky.graph.block\"," : "",
+                        StringComparison.Ordinal);
                 }
                 await context.Response.WriteAsync(
                     failure == "malformedPage"
@@ -934,6 +944,85 @@ public class TakenDownFollowsTests
         Assert.Equal(2, reads);
         Assert.Equal(changedDuringScan ? 0 : 1, writes);
         Assert.NotEmpty(errors.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RateLimitedPreferenceWritesRecheckPreferencesBeforeRetrying(bool changedDuringCooldown)
+    {
+        int reads = 0;
+        int writes = 0;
+        int deletes = 0;
+        await using CleanupTestServer server = await CleanupTestServer.StartAsync(async context =>
+        {
+            context.Response.ContentType = "application/json";
+            switch (context.Request.Path.Value)
+            {
+                case "/xrpc/com.atproto.repo.listRecords":
+                    await context.Response.WriteAsync($$"""{"records":[{{FollowRecord(RelayTakenDown, "one")}}]}""", TestContext.Current.CancellationToken);
+                    break;
+                case "/xrpc/app.bsky.actor.getPreferences":
+                    reads++;
+                    // Read 3 is the recheck made after the rate-limit cooldown.
+                    string enabled = changedDuringCooldown && reads == 3 ? "false" : "true";
+                    await context.Response.WriteAsync(
+                        $$"""{"preferences":[{"$type":"app.bsky.actor.defs#labelersPref","labelers":[{"did":"{{RelayTakenDown}}"}]},{"$type":"com.example.future","enabled":{{enabled}}}]}""",
+                        TestContext.Current.CancellationToken);
+                    break;
+                case "/xrpc/app.bsky.actor.getProfile":
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await context.Response.WriteAsync("""{"error":"AccountTakedown"}""", TestContext.Current.CancellationToken);
+                    break;
+                case "/xrpc/app.bsky.actor.putPreferences":
+                    writes++;
+                    Assert.Equal(writes + 1, reads);
+                    if (writes == 1)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                        context.Response.Headers.RetryAfter = "1";
+                        await context.Response.WriteAsync("""{"error":"RateLimitExceeded"}""", TestContext.Current.CancellationToken);
+                    }
+                    else
+                    {
+                        await context.Response.WriteAsync("{}", TestContext.Current.CancellationToken);
+                    }
+                    break;
+                case "/xrpc/com.atproto.repo.deleteRecord":
+                    Assert.False(changedDuringCooldown);
+                    deletes++;
+                    await context.Response.WriteAsync("{}", TestContext.Current.CancellationToken);
+                    break;
+                default:
+                    Assert.Fail($"Unexpected request: {context.Request.Path}");
+                    break;
+            }
+        });
+        using CleanupAgent agent = CreateAgent(server);
+        using StringWriter output = new();
+        using StringWriter errors = new();
+        int exitCode = await FollowScanner.RunAsync(
+            agent: agent,
+            repo: new Did(Repo),
+            relay: CleanupTestServer.DefaultUri,
+            dryRun: false,
+            output: output,
+            errors: errors,
+            cancellationToken: TestContext.Current.CancellationToken,
+            handleResolver: new FixedHandleResolver(),
+            targets: CleanupTargets.Follows | CleanupTargets.Labellers);
+
+        Assert.Equal(changedDuringCooldown ? (int)ExitCode.CleanupRefused : (int)ExitCode.Success, exitCode);
+        Assert.Equal(3, reads);
+        Assert.Equal(changedDuringCooldown ? 1 : 2, writes);
+        Assert.Equal(changedDuringCooldown ? 0 : 1, deletes);
+        Assert.Contains("The preference update was rate-limited. Waiting for the cooldown, then rechecking your preferences before retrying.", errors.ToString(), StringComparison.Ordinal);
+        Assert.Contains(
+            changedDuringCooldown
+                ? "Cleanup refused: preferences changed while waiting for the rate limit."
+                : "Preferences are unchanged; retrying the preference update (1 of 3).",
+            errors.ToString(),
+            StringComparison.Ordinal);
     }
 
     [Theory]

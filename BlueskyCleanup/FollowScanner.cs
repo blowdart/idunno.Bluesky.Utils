@@ -279,30 +279,50 @@ internal static class FollowScanner
                 {
                     await progress.WriteLineAsync("Updating saved-list and labeller preferences...").ConfigureAwait(false);
                 }
-                AtProtoHttpResult<Preferences> latest = await pacer.SendAsync(
-                    service: agent.Service,
-                    send: () => agent.GetPreferences(includeBlueskyModerationLabeler: false, cancellationToken: cancellationToken),
-                    isDelete: false,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
-                if (!latest.Succeeded)
+                // putPreferences replaces the whole set, so every attempt, including a retry after a rate-limit
+                // cooldown, is made against a fresh read that still matches the scanned preferences.
+                const int maxPreferenceRetries = 3;
+                AtProtoHttpResult<EmptyResponse> result;
+                for (int attempt = 0; ; attempt++)
                 {
-                    await errors.WriteLineAsync($"Cannot recheck preferences: {latest.StatusCode}, {latest.AtErrorDetail?.Error}. No subscriptions changed.").ConfigureAwait(false);
-                    return (int)ReadFailure(latest.StatusCode);
+                    AtProtoHttpResult<Preferences> latest = await pacer.SendAsync(
+                        service: agent.Service,
+                        send: () => agent.GetPreferences(includeBlueskyModerationLabeler: false, cancellationToken: cancellationToken),
+                        isDelete: false,
+                        cancellationToken: cancellationToken).ConfigureAwait(false);
+                    if (!latest.Succeeded)
+                    {
+                        await errors.WriteLineAsync($"Cannot recheck preferences: {latest.StatusCode}, {latest.AtErrorDetail?.Error}. No subscriptions changed.").ConfigureAwait(false);
+                        return (int)ReadFailure(latest.StatusCode);
+                    }
+                    if (!JsonNode.DeepEquals(SerializePreferences(preferences), SerializePreferences(latest.Result)))
+                    {
+                        await errors.WriteLineAsync(attempt == 0
+                            ? "Cleanup refused: preferences changed during the scan. No subscriptions changed; scan again."
+                            : "Cleanup refused: preferences changed while waiting for the rate limit. No subscriptions changed; scan again.").ConfigureAwait(false);
+                        return (int)ExitCode.CleanupRefused;
+                    }
+                    if (attempt != 0)
+                    {
+                        await errors.WriteLineAsync($"Preferences are unchanged; retrying the preference update ({attempt} of {maxPreferenceRetries}).").ConfigureAwait(false);
+                    }
+
+                    List<Preference> updated = RemovePreferences(latest.Result, preferenceCandidates);
+                    result = await pacer.SendAsync(
+                        service: agent.Service,
+                        send: () => agent.PutPreferences(preferences: updated, cancellationToken: cancellationToken),
+                        isDelete: true,
+                        cancellationToken: cancellationToken,
+                        maxRetries: 0).ConfigureAwait(false);
+                    if (result.StatusCode != HttpStatusCode.TooManyRequests || attempt == maxPreferenceRetries)
+                    {
+                        break;
+                    }
+                    await errors.WriteLineAsync("The preference update was rate-limited. Waiting for the cooldown, then rechecking your preferences before retrying.").ConfigureAwait(false);
                 }
-                if (!JsonNode.DeepEquals(SerializePreferences(preferences), SerializePreferences(latest.Result)))
-                {
-                    await errors.WriteLineAsync("Cleanup refused: preferences changed during the scan. No subscriptions changed; scan again.").ConfigureAwait(false);
-                    return (int)ExitCode.CleanupRefused;
-                }
-                List<Preference> updated = RemovePreferences(latest.Result, preferenceCandidates);
-                AtProtoHttpResult<EmptyResponse> result = await pacer.SendAsync(
-                    service: agent.Service,
-                    send: () => agent.PutPreferences(preferences: updated, cancellationToken: cancellationToken),
-                    isDelete: true,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
                 if (!result.Succeeded)
                 {
-                    await errors.WriteLineAsync($"Preference update failed: {result.StatusCode}, {result.AtErrorDetail?.Error}. No cleanup operations confirmed.").ConfigureAwait(false);
+                    await errors.WriteLineAsync($"Preference update failed: {result.StatusCode}, {result.AtErrorDetail?.Error}. No cleanup operations confirmed; scan again.").ConfigureAwait(false);
                     return (int)WriteFailure(result.StatusCode, ExitCode.PreferenceUpdateFailed);
                 }
                 changed += preferenceCandidates.Count;
@@ -450,6 +470,17 @@ internal static class FollowScanner
                     if (!entry.TryGetProperty("cid", out JsonElement cid) || cid.ValueKind == JsonValueKind.Null)
                     {
                         await errors.WriteLineAsync($"A {collection} record has no CID; no subscriptions changed.").ConfigureAwait(false);
+                        return dryRun ? ExitCode.IncompleteScan : ExitCode.CleanupRefused;
+                    }
+
+                    // The SDK ignores unrecognized $type discriminators, so a mistyped row could otherwise deserialize as this collection.
+                    if (!entry.TryGetProperty("value", out JsonElement value) ||
+                        value.ValueKind != JsonValueKind.Object ||
+                        !value.TryGetProperty("$type", out JsonElement recordType) ||
+                        recordType.ValueKind != JsonValueKind.String ||
+                        recordType.GetString() != collection)
+                    {
+                        await errors.WriteLineAsync($"A {collection} record has a missing or different $type; no subscriptions changed.").ConfigureAwait(false);
                         return dryRun ? ExitCode.IncompleteScan : ExitCode.CleanupRefused;
                     }
 

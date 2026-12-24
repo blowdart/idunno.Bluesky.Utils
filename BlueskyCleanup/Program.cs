@@ -216,7 +216,15 @@ internal static class Program
         {
             if (agent.IsAuthenticated)
             {
-                await agent.Logout(cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                // A failed sign-out must not replace the cleanup outcome already being returned.
+                try
+                {
+                    await agent.Logout(cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is LogoutException or HttpRequestException or OperationCanceledException)
+                {
+                    await Console.Error.WriteLineAsync($"Warning: signing out failed, so the session may not have been revoked: {exception.Message}").ConfigureAwait(false);
+                }
             }
         }
     }
