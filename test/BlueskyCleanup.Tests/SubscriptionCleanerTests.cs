@@ -1,6 +1,7 @@
 // Copyright (c) Barry Dorrans. All rights reserved.
 // Licensed under the MIT License.
 
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -20,6 +21,7 @@ public class SubscriptionCleanerTests
     private const string AppViewTakenDown = "did:plc:bbbbbbbbbbbbbbbbbbbbbbbb";
     private const string Active = "did:plc:cccccccccccccccccccccccc";
     private const string RecordCid = "bafyreififokk7ii62nxnsoldrnm33bro62a2k36xp5fhfhgptuanobuwuq";
+    private const string AppViewProxy = "did:web:api.bsky.app#bsky_appview";
 
     [Theory]
     [InlineData(true)]
@@ -328,6 +330,8 @@ public class SubscriptionCleanerTests
     [InlineData("missingCid")]
     [InlineData("wrongType")]
     [InlineData("missingType")]
+    [InlineData("nullSubject")]
+    [InlineData("missingSubject")]
     [InlineData("malformedPage")]
     [InlineData("deleteFailure")]
     public async Task IncompleteScansDoNotDeleteAndFailedDeletesAreNotReportedAsSuccessful(string failure)
@@ -353,6 +357,14 @@ public class SubscriptionCleanerTests
                     follow = follow.Replace(
                         "\"$type\":\"app.bsky.graph.follow\",",
                         failure == "wrongType" ? "\"$type\":\"app.bsky.graph.block\"," : "",
+                        StringComparison.Ordinal);
+                }
+                else if (failure is "nullSubject" or "missingSubject")
+                {
+                    // The SDK reports a null or missing subject as a JsonException, which ends the scan as incomplete.
+                    follow = follow.Replace(
+                        $"\"subject\":\"{RelayTakenDown}\",",
+                        failure == "nullSubject" ? "\"subject\":null," : "",
                         StringComparison.Ordinal);
                 }
                 await context.Response.WriteAsync(
@@ -401,7 +413,7 @@ public class SubscriptionCleanerTests
         int expectedExitCode = failure switch
         {
             "deleteFailure" => (int)ExitCode.DeletionFailed,
-            "repeatedCursor" or "malformedPage" => (int)ExitCode.IncompleteScan,
+            "repeatedCursor" or "malformedPage" or "nullSubject" or "missingSubject" => (int)ExitCode.IncompleteScan,
             "statusUnknown" => (int)ExitCode.StatusUnknown,
             _ => (int)ExitCode.CleanupRefused
         };
@@ -585,11 +597,11 @@ public class SubscriptionCleanerTests
                 {"$type":"app.bsky.actor.defs#savedFeedsPref","saved":["{{badList}}","{{activeList}}","{{feed}}"],"pinned":["{{badList}}","{{activeList}}"],"timelineIndex":1,"custom":{"keep":true} },
                 {"$type":"app.bsky.actor.defs#savedFeedsPrefV2","items":[
                     {"id":"bad","type":"list","value":"{{badList}}","pinned":true},
-                    {"id":"active","type":"list","value":"{{activeList}}","pinned":true},
+                    {"id":"active","type":"list","value":"{{activeList}}","pinned":true,"extra":{"keep":[1]} },
                     {"id":"feed","type":"feed","value":"{{badList}}","pinned":false},
                     {"id":"timeline","type":"timeline","value":"following","pinned":true},
                     {"id":"future","type":"futureType","value":"{{badList}}","pinned":false}]},
-                {"$type":"app.bsky.actor.defs#labelersPref","labelers":[{"did":"{{RelayTakenDown}}"},{"did":"{{Active}}"}]},
+                {"$type":"app.bsky.actor.defs#labelersPref","labelers":[{"did":"{{RelayTakenDown}}"},{"did":"{{Active}}","extra":"keep"}]},
                 {"$type":"com.example.future","enabled":true,"data":{"untouched":[1,2,3]} }]}
             """;
         HashSet<string> collections = [];
@@ -622,6 +634,7 @@ public class SubscriptionCleanerTests
                 case "/xrpc/app.bsky.actor.getPreferences":
                     Assert.NotEqual(CleanupTargets.None, targets & (CleanupTargets.Lists | CleanupTargets.Labellers));
                     Assert.NotEmpty(context.Request.Headers.Authorization.ToString());
+                    Assert.Equal(AppViewProxy, context.Request.Headers["atproto-proxy"]);
                     preferenceReads++;
                     await context.Response.WriteAsync(preferences, TestContext.Current.CancellationToken);
                     break;
@@ -629,6 +642,7 @@ public class SubscriptionCleanerTests
                     Assert.True(targets.HasFlag(CleanupTargets.Lists));
                     Assert.Equal("100", context.Request.Query["limit"]);
                     Assert.NotEmpty(context.Request.Headers.Authorization.ToString());
+                    Assert.Equal(AppViewProxy, context.Request.Headers["atproto-proxy"]);
                     muteReads++;
                     await context.Response.WriteAsync(
                         $$"""{"lists":[{"uri":"{{badList}}","cid":"{{RecordCid}}","name":"Bad list","purpose":"app.bsky.graph.defs#modlist","creator":{"did":"{{RelayTakenDown}}","handle":"taken-down.example"},"indexedAt":"2026-01-01T00:00:00Z"}]}""",
@@ -664,6 +678,7 @@ public class SubscriptionCleanerTests
                     Assert.Equal(2, profiles);
                     Assert.Equal(1, listReads);
                     Assert.NotEmpty(context.Request.Headers.Authorization.ToString());
+                    Assert.Equal(AppViewProxy, context.Request.Headers["atproto-proxy"]);
                     using (JsonDocument body = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: TestContext.Current.CancellationToken))
                     {
                         JsonElement updated = body.RootElement.GetProperty("preferences");
@@ -675,7 +690,10 @@ public class SubscriptionCleanerTests
                         JsonElement items = updated[1].GetProperty("items");
                         Assert.Equal(["active", "feed", "timeline", "future"], items.EnumerateArray().Select(item => item.GetProperty("id").GetString()));
                         Assert.Equal("futureType", items[3].GetProperty("type").GetString());
-                        Assert.Equal(Active, Assert.Single(updated[2].GetProperty("labelers").EnumerateArray()).GetProperty("did").GetString());
+                        Assert.Equal(1, Assert.Single(items[0].GetProperty("extra").GetProperty("keep").EnumerateArray()).GetInt32());
+                        JsonElement labeler = Assert.Single(updated[2].GetProperty("labelers").EnumerateArray());
+                        Assert.Equal(Active, labeler.GetProperty("did").GetString());
+                        Assert.Equal("keep", labeler.GetProperty("extra").GetString());
                         Assert.Equal("com.example.future", updated[3].GetProperty("$type").GetString());
                         Assert.True(updated[3].GetProperty("enabled").GetBoolean());
                         Assert.Equal([1, 2, 3], updated[3].GetProperty("data").GetProperty("untouched").EnumerateArray().Select(item => item.GetInt32()));
@@ -906,9 +924,10 @@ public class SubscriptionCleanerTests
                     break;
                 case "/xrpc/app.bsky.actor.getPreferences":
                     reads++;
+                    // A nested field the SDK's typed LabelerPreference does not model.
                     string enabled = changedDuringScan && reads == 2 ? "false" : "true";
                     await context.Response.WriteAsync(
-                        $$"""{"preferences":[{"$type":"app.bsky.actor.defs#labelersPref","labelers":[{"did":"{{RelayTakenDown}}"}]},{"$type":"com.example.future","enabled":{{enabled}}}]}""",
+                        $$"""{"preferences":[{"$type":"app.bsky.actor.defs#labelersPref","labelers":[{"did":"{{RelayTakenDown}}","extra":{"enabled":{{enabled}}} }]},{"$type":"com.example.future","enabled":true}]}""",
                         TestContext.Current.CancellationToken);
                     break;
                 case "/xrpc/app.bsky.actor.getProfile":
@@ -1092,6 +1111,134 @@ public class SubscriptionCleanerTests
         {
             Assert.Contains($"Would unmute list  {uri} owned by @taken-down.example ({RelayTakenDown}): Taken down (Bluesky AppView).", output.ToString(), StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreferenceRechecksThatStartACooldownAreRepeatedBeforeWriting(bool changedDuringCooldown)
+    {
+        int reads = 0;
+        int writes = 0;
+        int deletes = 0;
+        await using CleanupTestServer server = await CleanupTestServer.StartAsync(async context =>
+        {
+            context.Response.ContentType = "application/json";
+            switch (context.Request.Path.Value)
+            {
+                case "/xrpc/com.atproto.repo.listRecords":
+                    await context.Response.WriteAsync($$"""{"records":[{{FollowRecord(RelayTakenDown, "one")}}]}""", TestContext.Current.CancellationToken);
+                    break;
+                case "/xrpc/app.bsky.actor.getPreferences":
+                    reads++;
+                    if (reads == 2)
+                    {
+                        // The first recheck succeeds but uses up the quota, so the write would otherwise wait after it.
+                        DateTimeOffset now = DateTimeOffset.UtcNow;
+                        context.Response.Headers.Date = now.ToString("R", CultureInfo.InvariantCulture);
+                        context.Response.Headers["ratelimit-remaining"] = "0";
+                        context.Response.Headers["ratelimit-reset"] = now.AddSeconds(2).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+                    }
+                    string enabled = changedDuringCooldown && reads == 3 ? "false" : "true";
+                    await context.Response.WriteAsync(
+                        $$"""{"preferences":[{"$type":"app.bsky.actor.defs#labelersPref","labelers":[{"did":"{{RelayTakenDown}}"}]},{"$type":"com.example.future","enabled":{{enabled}}}]}""",
+                        TestContext.Current.CancellationToken);
+                    break;
+                case "/xrpc/app.bsky.actor.getProfile":
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await context.Response.WriteAsync("""{"error":"AccountTakedown"}""", TestContext.Current.CancellationToken);
+                    break;
+                case "/xrpc/app.bsky.actor.putPreferences":
+                    Assert.False(changedDuringCooldown);
+                    Assert.Equal(3, reads);
+                    writes++;
+                    await context.Response.WriteAsync("{}", TestContext.Current.CancellationToken);
+                    break;
+                case "/xrpc/com.atproto.repo.deleteRecord":
+                    deletes++;
+                    await context.Response.WriteAsync("{}", TestContext.Current.CancellationToken);
+                    break;
+                default:
+                    Assert.Fail($"Unexpected request: {context.Request.Path}");
+                    break;
+            }
+        });
+        using CleanupAgent agent = CreateAgent(server);
+        using StringWriter output = new();
+        using StringWriter errors = new();
+        int exitCode = await SubscriptionCleaner.RunAsync(
+            agent: agent,
+            repo: new Did(Repo),
+            relay: CleanupTestServer.DefaultUri,
+            dryRun: false,
+            output: output,
+            errors: errors,
+            cancellationToken: TestContext.Current.CancellationToken,
+            handleResolver: new FixedHandleResolver(),
+            targets: CleanupTargets.Follows | CleanupTargets.Labellers);
+
+        Assert.Equal(changedDuringCooldown ? (int)ExitCode.CleanupRefused : (int)ExitCode.Success, exitCode);
+        Assert.Equal(3, reads);
+        Assert.Equal(changedDuringCooldown ? 0 : 1, writes);
+        Assert.Equal(changedDuringCooldown ? 0 : 1, deletes);
+        Assert.Contains("The preference recheck used up the rate limit.", errors.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NullListMuteEntriesMakeTheScanIncompleteAndPreventWrites()
+    {
+        int profiles = 0;
+        int writes = 0;
+        string uri = $"at://{RelayTakenDown}/app.bsky.graph.list/muted";
+        await using CleanupTestServer server = await CleanupTestServer.StartAsync(async context =>
+        {
+            context.Response.ContentType = "application/json";
+            switch (context.Request.Path.Value)
+            {
+                case "/xrpc/app.bsky.actor.getPreferences":
+                    await context.Response.WriteAsync("""{"preferences":[]}""", TestContext.Current.CancellationToken);
+                    break;
+                case "/xrpc/com.atproto.repo.listRecords":
+                    await context.Response.WriteAsync("""{"records":[]}""", TestContext.Current.CancellationToken);
+                    break;
+                case "/xrpc/app.bsky.graph.getListMutes":
+                    // The SDK would silently drop the null entry and report a complete page.
+                    await context.Response.WriteAsync(
+                        $$"""{"lists":[{"uri":"{{uri}}","cid":"{{RecordCid}}","name":"Muted","purpose":"app.bsky.graph.defs#modlist","creator":{"did":"{{RelayTakenDown}}","handle":"taken-down.example"},"indexedAt":"2026-01-01T00:00:00Z"},null]}""",
+                        TestContext.Current.CancellationToken);
+                    break;
+                case "/xrpc/app.bsky.actor.getProfile":
+                    profiles++;
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await context.Response.WriteAsync("""{"error":"AccountTakedown"}""", TestContext.Current.CancellationToken);
+                    break;
+                case "/xrpc/app.bsky.graph.unmuteActorList":
+                    writes++;
+                    await context.Response.WriteAsync("{}", TestContext.Current.CancellationToken);
+                    break;
+                default:
+                    Assert.Fail($"Unexpected request: {context.Request.Path}");
+                    break;
+            }
+        });
+        using CleanupAgent agent = CreateAgent(server);
+        using StringWriter output = new();
+        using StringWriter errors = new();
+        int exitCode = await SubscriptionCleaner.RunAsync(
+            agent: agent,
+            repo: new Did(Repo),
+            relay: CleanupTestServer.DefaultUri,
+            dryRun: false,
+            output: output,
+            errors: errors,
+            cancellationToken: TestContext.Current.CancellationToken,
+            handleResolver: new FixedHandleResolver(),
+            targets: CleanupTargets.Lists);
+
+        Assert.Equal((int)ExitCode.IncompleteScan, exitCode);
+        Assert.Equal(0, profiles);
+        Assert.Equal(0, writes);
+        Assert.Contains("Invalid muted list entry; scan incomplete.", errors.ToString(), StringComparison.Ordinal);
     }
 
     /// <summary>Creates a follower authenticated to the mock PDS, so delete requests exercise the SDK path.</summary>

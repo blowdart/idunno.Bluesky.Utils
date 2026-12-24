@@ -46,47 +46,10 @@ internal sealed class RequestPacer(
         int maxRetries = 3)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
-        string origin = service.GetLeftPart(UriPartial.Authority);
+        string origin = Origin(service);
         for (int attempt = 0; ; attempt++)
         {
-            DateTimeOffset deadline = _nextRequest.GetValueOrDefault(origin);
-            if (isDelete && _nextDelete.GetValueOrDefault(origin) > deadline)
-            {
-                deadline = _nextDelete[origin];
-            }
-            while (true)
-            {
-                TimeSpan delay = deadline - timeProvider.GetUtcNow();
-                if (delay <= TimeSpan.Zero)
-                {
-                    break;
-                }
-                // Split exceptionally long server deadlines without shortening the overall cooldown.
-                delay = delay > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : delay;
-                if (waitIndicator is not null && delay > s_indicatorThreshold)
-                {
-                    Task rateLimitWait = Task.Delay(delay, timeProvider, cancellationToken);
-                    DelayScheduled?.Invoke(delay);
-                    DateTimeOffset target = deadline;
-                    await waitIndicator.ShowAsync(
-                        wait: rateLimitWait,
-                        message: $"Rate limited by {origin}; waiting",
-                        remaining: () => target - timeProvider.GetUtcNow()).ConfigureAwait(false);
-                    continue;
-                }
-                TimeSpan waitInterval = progress is not null && delay > TimeSpan.FromSeconds(15)
-                    ? TimeSpan.FromSeconds(15)
-                    : delay;
-                Task wait = Task.Delay(waitInterval, timeProvider, cancellationToken);
-                DelayScheduled?.Invoke(waitInterval);
-                await wait.ConfigureAwait(false);
-                if (progress is not null && waitInterval < delay)
-                {
-                    await progress.WriteLineAsync(
-                        $"⏳ Rate-limit wait for {origin}; {deadline - timeProvider.GetUtcNow():g} remains.").ConfigureAwait(false);
-                }
-            }
-            cancellationToken.ThrowIfCancellationRequested();
+            await WaitForTurnAsync(origin, isDelete, cancellationToken).ConfigureAwait(false);
 
             DateTimeOffset started = timeProvider.GetUtcNow();
             _nextRequest[origin] = started.AddMilliseconds(200);
@@ -158,6 +121,69 @@ internal sealed class RequestPacer(
             }
             await errors.WriteLineAsync($"🔁 HTTP 429 (rate limited) from {origin}; retry {attempt + 1} of {maxRetries} after the cooldown.").ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Waits until a request to <paramref name="service"/> may be sent, without sending one.</summary>
+    /// <param name="service">The destination whose quota applies.</param>
+    /// <param name="isDelete"><see langword="true"/> to also wait for the deletion cadence.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task that completes when the request may be sent.</returns>
+    internal Task WaitAsync(Uri service, bool isDelete, CancellationToken cancellationToken) =>
+        WaitForTurnAsync(Origin(service), isDelete, cancellationToken);
+
+    /// <summary>Gets how long a request to <paramref name="service"/> would currently have to wait.</summary>
+    /// <param name="service">The destination whose quota applies.</param>
+    /// <param name="isDelete"><see langword="true"/> to include the deletion cadence.</param>
+    /// <returns>The remaining wait, or <see cref="TimeSpan.Zero"/> if a request may be sent now.</returns>
+    internal TimeSpan PendingDelay(Uri service, bool isDelete)
+    {
+        TimeSpan delay = Deadline(Origin(service), isDelete) - timeProvider.GetUtcNow();
+        return delay > TimeSpan.Zero ? delay : TimeSpan.Zero;
+    }
+
+    private static string Origin(Uri service) => service.GetLeftPart(UriPartial.Authority);
+
+    private DateTimeOffset Deadline(string origin, bool isDelete)
+    {
+        DateTimeOffset deadline = _nextRequest.GetValueOrDefault(origin);
+        return isDelete && _nextDelete.GetValueOrDefault(origin) > deadline ? _nextDelete[origin] : deadline;
+    }
+
+    private async Task WaitForTurnAsync(string origin, bool isDelete, CancellationToken cancellationToken)
+    {
+        DateTimeOffset deadline = Deadline(origin, isDelete);
+        while (true)
+        {
+            TimeSpan delay = deadline - timeProvider.GetUtcNow();
+            if (delay <= TimeSpan.Zero)
+            {
+                break;
+            }
+            // Split exceptionally long server deadlines without shortening the overall cooldown.
+            delay = delay > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : delay;
+            if (waitIndicator is not null && delay > s_indicatorThreshold)
+            {
+                Task rateLimitWait = Task.Delay(delay, timeProvider, cancellationToken);
+                DelayScheduled?.Invoke(delay);
+                await waitIndicator.ShowAsync(
+                    wait: rateLimitWait,
+                    message: $"Rate limited by {origin}; waiting",
+                    remaining: () => deadline - timeProvider.GetUtcNow()).ConfigureAwait(false);
+                continue;
+            }
+            TimeSpan waitInterval = progress is not null && delay > TimeSpan.FromSeconds(15)
+                ? TimeSpan.FromSeconds(15)
+                : delay;
+            Task wait = Task.Delay(waitInterval, timeProvider, cancellationToken);
+            DelayScheduled?.Invoke(waitInterval);
+            await wait.ConfigureAwait(false);
+            if (progress is not null && waitInterval < delay)
+            {
+                await progress.WriteLineAsync(
+                    $"⏳ Rate-limit wait for {origin}; {deadline - timeProvider.GetUtcNow():g} remains.").ConfigureAwait(false);
+            }
+        }
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     /// <summary>Reports periodic progress while a request is taking longer than expected.</summary>

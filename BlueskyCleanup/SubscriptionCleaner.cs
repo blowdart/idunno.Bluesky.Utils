@@ -20,6 +20,9 @@ namespace idunno.Bluesky.Cleanup;
 /// <summary>Scans selected subscriptions completely before changing any account state.</summary>
 internal static class SubscriptionCleaner
 {
+    // Normal request pacing is 200 ms; a longer wait before a preference write means a recheck started a cooldown.
+    private static readonly TimeSpan s_maxRecheckToWriteDelay = TimeSpan.FromSeconds(1);
+
     /// <summary>Previews or removes subscriptions to explicitly unavailable accounts and deleted lists.</summary>
     /// <param name="agent">The authenticated agent.</param>
     /// <param name="repo">The subscription owner's DID.</param>
@@ -93,16 +96,16 @@ internal static class SubscriptionCleaner
                 return (int)collectionResult;
             }
         }
-        Preferences? preferences = null;
+        JsonArray? preferences = null;
         if ((targets & (CleanupTargets.Lists | CleanupTargets.Labellers)) != 0)
         {
             if (progress is not null)
             {
                 await progress.WriteLineAsync("📥 Reading saved-list and labeller preferences from your PDS...").ConfigureAwait(false);
             }
-            AtProtoHttpResult<Preferences> response = await pacer.SendAsync(
+            AtProtoHttpResult<string> response = await pacer.SendAsync(
                 service: agent.Service,
-                send: () => agent.GetPreferences(includeBlueskyModerationLabeler: false, cancellationToken: cancellationToken),
+                send: () => agent.ReadPreferencesAsync(cancellationToken),
                 isDelete: false,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             if (!response.Succeeded)
@@ -110,10 +113,14 @@ internal static class SubscriptionCleaner
                 await errors.WriteLineAsync($"❌ Cannot read preferences: {response.StatusCode}, {response.AtErrorDetail?.Error}. Scan incomplete.").ConfigureAwait(false);
                 return (int)ReadFailure(response.StatusCode);
             }
-            preferences = response.Result;
+            if (!TryParsePreferences(response.Result, out preferences))
+            {
+                await errors.WriteLineAsync("❌ The preferences response was malformed. Scan incomplete; no subscriptions changed.").ConfigureAwait(false);
+                return (int)ExitCode.IncompleteScan;
+            }
             if (!CollectPreferences(preferences, targets, subscriptions))
             {
-                await errors.WriteLineAsync("❌ A saved list has an invalid URI or a non-DID owner. Scan incomplete; no subscriptions changed.").ConfigureAwait(false);
+                await errors.WriteLineAsync("❌ A saved list or labeller preference is invalid. Scan incomplete; no subscriptions changed.").ConfigureAwait(false);
                 return (int)ExitCode.IncompleteScan;
             }
         }
@@ -281,15 +288,18 @@ internal static class SubscriptionCleaner
                 {
                     await progress.WriteLineAsync("⚙️ Updating saved-list and labeller preferences...").ConfigureAwait(false);
                 }
-                // putPreferences replaces the whole set, so every attempt, including a retry after a rate-limit
-                // cooldown, is made against a fresh read that still matches the scanned preferences.
+                // putPreferences replaces the whole set, so the write must follow a fresh read that still matches the
+                // scanned preferences. Any cooldown is waited out before that read, and if the read itself starts a
+                // cooldown it is repeated afterwards, so only normal request pacing separates the read and the write.
                 const int maxPreferenceRetries = 3;
-                AtProtoHttpResult<EmptyResponse> result;
+                AtProtoHttpResult<string> result;
+                int writeAttempts = 0;
                 for (int attempt = 0; ; attempt++)
                 {
-                    AtProtoHttpResult<Preferences> latest = await pacer.SendAsync(
+                    await pacer.WaitAsync(agent.Service, isDelete: true, cancellationToken).ConfigureAwait(false);
+                    AtProtoHttpResult<string> latest = await pacer.SendAsync(
                         service: agent.Service,
-                        send: () => agent.GetPreferences(includeBlueskyModerationLabeler: false, cancellationToken: cancellationToken),
+                        send: () => agent.ReadPreferencesAsync(cancellationToken),
                         isDelete: false,
                         cancellationToken: cancellationToken).ConfigureAwait(false);
                     if (!latest.Succeeded)
@@ -297,22 +307,38 @@ internal static class SubscriptionCleaner
                         await errors.WriteLineAsync($"❌ Cannot recheck preferences: {latest.StatusCode}, {latest.AtErrorDetail?.Error}. No subscriptions changed.").ConfigureAwait(false);
                         return (int)ReadFailure(latest.StatusCode);
                     }
-                    if (!JsonNode.DeepEquals(SerializePreferences(preferences), SerializePreferences(latest.Result)))
+                    if (!TryParsePreferences(latest.Result, out JsonArray? current))
+                    {
+                        await errors.WriteLineAsync("❌ Cannot recheck preferences: the response was malformed. No subscriptions changed.").ConfigureAwait(false);
+                        return (int)ExitCode.CleanupRefused;
+                    }
+                    if (!JsonNode.DeepEquals(preferences, current))
                     {
                         await errors.WriteLineAsync(attempt == 0
                             ? "🛑 Cleanup refused: preferences changed during the scan. No subscriptions changed; scan again."
                             : "🛑 Cleanup refused: preferences changed while waiting for the rate limit. No subscriptions changed; scan again.").ConfigureAwait(false);
                         return (int)ExitCode.CleanupRefused;
                     }
-                    if (attempt != 0)
+                    if (pacer.PendingDelay(agent.Service, isDelete: true) > s_maxRecheckToWriteDelay)
                     {
-                        await errors.WriteLineAsync($"🔁 Preferences are unchanged; retrying the preference update ({attempt} of {maxPreferenceRetries}).").ConfigureAwait(false);
+                        if (attempt == maxPreferenceRetries)
+                        {
+                            await errors.WriteLineAsync("❌ Your PDS is still rate limiting preference requests. No subscriptions changed; try again later.").ConfigureAwait(false);
+                            return (int)ExitCode.RateLimited;
+                        }
+                        await errors.WriteLineAsync("⏳ The preference recheck used up the rate limit. Waiting for it to reset, then rechecking your preferences before updating them.").ConfigureAwait(false);
+                        continue;
+                    }
+                    if (writeAttempts != 0)
+                    {
+                        await errors.WriteLineAsync($"🔁 Preferences are unchanged; retrying the preference update ({writeAttempts} of {maxPreferenceRetries}).").ConfigureAwait(false);
                     }
 
-                    List<Preference> updated = RemovePreferences(latest.Result, preferenceCandidates);
+                    writeAttempts++;
+                    string updated = new JsonObject { ["preferences"] = RemovePreferences(current, preferenceCandidates) }.ToJsonString();
                     result = await pacer.SendAsync(
                         service: agent.Service,
-                        send: () => agent.PutPreferences(preferences: updated, cancellationToken: cancellationToken),
+                        send: () => agent.WritePreferencesAsync(updated, cancellationToken),
                         isDelete: true,
                         cancellationToken: cancellationToken,
                         maxRetries: 0).ConfigureAwait(false);
@@ -535,35 +561,62 @@ internal static class SubscriptionCleaner
     }
 
     /// <summary>Collects saved lists and explicitly configured labellers without synthesizing default subscriptions.</summary>
-    /// <param name="preferences">The original preferences.</param>
+    /// <param name="preferences">The raw preference objects.</param>
     /// <param name="targets">The selected categories.</param>
     /// <param name="subscriptions">The destination for subscriptions.</param>
-    /// <returns><see langword="true"/> if all selected list identifiers are valid.</returns>
-    private static bool CollectPreferences(Preferences preferences, CleanupTargets targets, List<Subscription> subscriptions)
+    /// <returns><see langword="true"/> if every selected list and labeller entry is well formed.</returns>
+    private static bool CollectPreferences(JsonArray preferences, CleanupTargets targets, List<Subscription> subscriptions)
     {
         HashSet<AtUri> savedLists = [];
         HashSet<Did> labellers = [];
-        foreach (Preference preference in preferences)
+        foreach (JsonObject preference in preferences.Cast<JsonObject>())
         {
-            if (targets.HasFlag(CleanupTargets.Lists))
+            string? type = TypeOf(preference);
+            if (targets.HasFlag(CleanupTargets.Lists) && type is SavedFeedsType or SavedFeedsV2Type)
             {
-                IEnumerable<AtUri> uris = [];
-                if (preference is SavedFeedsPreference legacy)
+                List<AtUri> uris = [];
+                if (type == SavedFeedsType)
                 {
-                    uris = legacy.Saved.Concat(legacy.Pinned).Where(uri => uri.Collection?.ToString() == "app.bsky.graph.list");
-                }
-                else if (preference is SavedFeedPreferencesV2 modern)
-                {
-                    List<AtUri> parsed = [];
-                    foreach (SavedFeed item in modern.Items.Where(item => item.Type == SavedFeedPreferenceType.List))
+                    foreach (string property in (string[])["saved", "pinned"])
                     {
-                        if (!AtUri.TryParse(item.Value, out AtUri? uri))
+                        if (preference[property] is not JsonArray values)
                         {
                             return false;
                         }
-                        parsed.Add(uri);
+                        foreach (JsonNode? value in values)
+                        {
+                            if (!TryGetString(value, out string? text) || !AtUri.TryParse(text, out AtUri? uri))
+                            {
+                                return false;
+                            }
+                            if (uri.Collection?.ToString() == "app.bsky.graph.list")
+                            {
+                                uris.Add(uri);
+                            }
+                        }
                     }
-                    uris = parsed;
+                }
+                else
+                {
+                    if (preference["items"] is not JsonArray items)
+                    {
+                        return false;
+                    }
+                    foreach (JsonNode? item in items)
+                    {
+                        if (item is not JsonObject entry || !TryGetString(entry["type"], out string? itemType))
+                        {
+                            return false;
+                        }
+                        if (itemType == "list")
+                        {
+                            if (!TryGetString(entry["value"], out string? value) || !AtUri.TryParse(value, out AtUri? uri))
+                            {
+                                return false;
+                            }
+                            uris.Add(uri);
+                        }
+                    }
                 }
                 foreach (AtUri uri in uris)
                 {
@@ -577,13 +630,21 @@ internal static class SubscriptionCleaner
                     }
                 }
             }
-            if (targets.HasFlag(CleanupTargets.Labellers) && preference is LabelersPreference labelers)
+            if (targets.HasFlag(CleanupTargets.Labellers) && type == LabelersType)
             {
-                foreach (LabelerPreference labeler in labelers.Labelers)
+                if (preference["labelers"] is not JsonArray labelers)
                 {
-                    if (labellers.Add(labeler.Did))
+                    return false;
+                }
+                foreach (JsonNode? labeler in labelers)
+                {
+                    if (labeler is not JsonObject entry || !TryGetString(entry["did"], out string? text) || !Did.TryParse(text, out Did? did))
                     {
-                        subscriptions.Add(new(labeler.Did, "labeller"));
+                        return false;
+                    }
+                    if (labellers.Add(did))
+                    {
+                        subscriptions.Add(new(did, "labeller"));
                     }
                 }
             }
@@ -600,7 +661,7 @@ internal static class SubscriptionCleaner
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The collection outcome.</returns>
     private static async Task<ExitCode> ReadListMutesAsync(
-        BlueskyAgent agent,
+        CleanupAgent agent,
         List<Subscription> subscriptions,
         RequestPacer pacer,
         TextWriter errors,
@@ -617,9 +678,9 @@ internal static class SubscriptionCleaner
         }
         do
         {
-            AtProtoHttpResult<PagedViewReadOnlyCollection<ListView>> page = await pacer.SendAsync(
+            AtProtoHttpResult<string> page = await pacer.SendAsync(
                 service: agent.Service,
-                send: () => agent.GetListMutes(limit: 100, cursor: cursor, cancellationToken: cancellationToken),
+                send: () => agent.ReadListMutesPageAsync(cursor, cancellationToken),
                 isDelete: false,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             if (!page.Succeeded)
@@ -627,24 +688,59 @@ internal static class SubscriptionCleaner
                 await errors.WriteLineAsync($"❌ Cannot read list mutes: {page.StatusCode}, {page.AtErrorDetail?.Error}. Scan incomplete.").ConfigureAwait(false);
                 return ReadFailure(page.StatusCode);
             }
-            foreach (ListView list in page.Result)
+            // The SDK drops null list entries, so the raw page is validated to stop a malformed page passing as complete.
+            try
             {
-                if (!TryGetListOwner(list.Uri, out Did? owner) || owner != list.Creator.Did)
+                using JsonDocument document = JsonDocument.Parse(page.Result);
+                JsonElement root = document.RootElement;
+                if (root.ValueKind != JsonValueKind.Object ||
+                    !root.TryGetProperty("lists", out JsonElement lists) ||
+                    lists.ValueKind != JsonValueKind.Array)
                 {
-                    await errors.WriteLineAsync($"❌ Invalid muted list {list.Uri}; scan incomplete.").ConfigureAwait(false);
-                    return ExitCode.IncompleteScan;
+                    throw new JsonException("The response did not contain a lists array.");
                 }
-                if (seen.Add(list.Uri))
+                foreach (JsonElement list in lists.EnumerateArray())
                 {
-                    subscriptions.Add(new(owner, "muted list", list.Uri));
+                    string? uriText = list.ValueKind == JsonValueKind.Object &&
+                        list.TryGetProperty("uri", out JsonElement uriValue) &&
+                        uriValue.ValueKind == JsonValueKind.String ? uriValue.GetString() : null;
+                    string? creatorText = list.ValueKind == JsonValueKind.Object &&
+                        list.TryGetProperty("creator", out JsonElement creator) &&
+                        creator.ValueKind == JsonValueKind.Object &&
+                        creator.TryGetProperty("did", out JsonElement creatorDid) &&
+                        creatorDid.ValueKind == JsonValueKind.String ? creatorDid.GetString() : null;
+                    if (uriText is null || !AtUri.TryParse(uriText, out AtUri? listUri) ||
+                        creatorText is null || !Did.TryParse(creatorText, out Did? creatorId) ||
+                        !TryGetListOwner(listUri, out Did? owner) || owner != creatorId)
+                    {
+                        await errors.WriteLineAsync($"❌ Invalid muted list {uriText ?? "entry"}; scan incomplete.").ConfigureAwait(false);
+                        return ExitCode.IncompleteScan;
+                    }
+                    if (seen.Add(listUri))
+                    {
+                        subscriptions.Add(new(owner, "muted list", listUri));
+                    }
                 }
+                cursor = null;
+                if (root.TryGetProperty("cursor", out JsonElement nextCursor))
+                {
+                    if (nextCursor.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                    {
+                        throw new JsonException("The response cursor was not a string.");
+                    }
+                    cursor = nextCursor.GetString();
+                }
+            }
+            catch (JsonException exception)
+            {
+                await errors.WriteLineAsync($"❌ Cannot read list mutes; scan incomplete: {exception.Message}").ConfigureAwait(false);
+                return ExitCode.IncompleteScan;
             }
             pageNumber++;
             if (progress is not null)
             {
                 await progress.WriteLineAsync($"📄 Read page {pageNumber} of visible moderation-list mutes ({seen.Count} so far).").ConfigureAwait(false);
             }
-            cursor = page.Result.Cursor;
             if (!string.IsNullOrEmpty(cursor) && !cursors.Add(cursor))
             {
                 await errors.WriteLineAsync("❌ The AppView repeated a list-mute cursor; scan incomplete.").ConfigureAwait(false);
@@ -912,42 +1008,91 @@ internal static class SubscriptionCleaner
     private static string Describe(Subscription subscription, Dictionary<Did, string> names) =>
         subscription.ListUri is AtUri list ? $"{list} owned by {names[subscription.Owner]}" : names[subscription.Owner];
 
-    /// <summary>Removes only selected list and labeller entries while preserving other preference objects and extension data.</summary>
-    /// <param name="preferences">The unchanged preference snapshot.</param>
+    /// <summary>Removes only selected list and labeller entries, leaving every other preference and field untouched.</summary>
+    /// <param name="preferences">The raw preferences, matching the scanned snapshot.</param>
     /// <param name="candidates">The selected subscriptions.</param>
-    /// <returns>The replacement preferences in their original order.</returns>
-    private static List<Preference> RemovePreferences(Preferences preferences, List<Subscription> candidates)
+    /// <returns>A modified copy of the preferences, in their original order.</returns>
+    private static JsonArray RemovePreferences(JsonArray preferences, List<Subscription> candidates)
     {
         HashSet<AtUri> lists = [.. candidates.Where(item => item.Kind == "saved list").Select(item => item.ListUri!)];
         HashSet<Did> labellers = [.. candidates.Where(item => item.Kind == "labeller").Select(item => item.Owner)];
-        HashSet<string> listValues = lists.Select(uri => uri.ToString()).ToHashSet(StringComparer.Ordinal);
-        return [.. preferences.Select<Preference, Preference>(preference => preference switch
+        bool IsRemovedList(JsonNode? node) => TryGetString(node, out string? text) && AtUri.TryParse(text, out AtUri? uri) && lists.Contains(uri);
+
+        JsonArray updated = (JsonArray)preferences.DeepClone();
+        foreach (JsonObject preference in updated.Cast<JsonObject>())
         {
-            SavedFeedsPreference legacy when lists.Count != 0 => legacy with
+            switch (TypeOf(preference))
             {
-                Saved = [.. legacy.Saved.Where(uri => !lists.Contains(uri))],
-                Pinned = [.. legacy.Pinned.Where(uri => !lists.Contains(uri))],
-                TimelineIndex = legacy.TimelineIndex is int position
-                    ? position - legacy.Pinned.Take(position).Count(lists.Contains)
-                    : null
-            },
-            SavedFeedPreferencesV2 modern when lists.Count != 0 => modern with
-            {
-                Items = [.. modern.Items.Where(item => item.Type != SavedFeedPreferenceType.List || !listValues.Contains(item.Value))]
-            },
-            LabelersPreference labelers when labellers.Count != 0 => labelers with
-            {
-                Labelers = [.. labelers.Labelers.Where(item => !labellers.Contains(item.Did))]
-            },
-            _ => preference
-        })];
+                case SavedFeedsType when lists.Count != 0:
+                    JsonArray pinned = (JsonArray)preference["pinned"]!;
+                    if (preference["timelineIndex"] is JsonValue index && index.TryGetValue(out int position))
+                    {
+                        preference["timelineIndex"] = position - pinned.Take(position).Count(IsRemovedList);
+                    }
+                    RemoveWhere(pinned, IsRemovedList);
+                    RemoveWhere((JsonArray)preference["saved"]!, IsRemovedList);
+                    break;
+                case SavedFeedsV2Type when lists.Count != 0:
+                    RemoveWhere(
+                        (JsonArray)preference["items"]!,
+                        item => TryGetString(item!["type"], out string? type) && type == "list" && IsRemovedList(item["value"]));
+                    break;
+                case LabelersType when labellers.Count != 0:
+                    RemoveWhere(
+                        (JsonArray)preference["labelers"]!,
+                        item => TryGetString(item!["did"], out string? text) && Did.TryParse(text, out Did? did) && labellers.Contains(did));
+                    break;
+            }
+        }
+        return updated;
     }
 
-    /// <summary>Serializes the complete preference snapshot using registered trimming-safe metadata.</summary>
-    /// <param name="preferences">The preferences to compare.</param>
-    /// <returns>The JSON snapshot.</returns>
-    private static JsonNode? SerializePreferences(Preferences preferences) =>
-        JsonSerializer.SerializeToNode(preferences, (JsonTypeInfo<Preferences>)BlueskyServer.BlueskyJsonSerializerOptions.GetTypeInfo(typeof(Preferences)));
+    /// <summary>Parses a raw <c>getPreferences</c> response, requiring every entry to be a JSON object.</summary>
+    /// <param name="json">The response body.</param>
+    /// <param name="preferences">The preference objects, unchanged.</param>
+    /// <returns><see langword="true"/> if the response is well formed.</returns>
+    private static bool TryParsePreferences(string? json, [NotNullWhen(true)] out JsonArray? preferences)
+    {
+        preferences = null;
+        try
+        {
+            if (json is not null &&
+                JsonNode.Parse(json) is JsonObject root &&
+                root["preferences"] is JsonArray array &&
+                array.All(item => item is JsonObject))
+            {
+                root.Remove("preferences");
+                preferences = array;
+            }
+        }
+        catch (JsonException)
+        {
+        }
+        return preferences is not null;
+    }
+
+    private const string SavedFeedsType = "app.bsky.actor.defs#savedFeedsPref";
+    private const string SavedFeedsV2Type = "app.bsky.actor.defs#savedFeedsPrefV2";
+    private const string LabelersType = "app.bsky.actor.defs#labelersPref";
+
+    private static string? TypeOf(JsonObject preference) => TryGetString(preference["$type"], out string? type) ? type : null;
+
+    private static bool TryGetString(JsonNode? node, [NotNullWhen(true)] out string? value)
+    {
+        value = node is JsonValue scalar && scalar.TryGetValue(out string? text) ? text : null;
+        return value is not null;
+    }
+
+    private static void RemoveWhere(JsonArray array, Func<JsonNode?, bool> predicate)
+    {
+        for (int i = array.Count - 1; i >= 0; i--)
+        {
+            if (predicate(array[i]))
+            {
+                array.RemoveAt(i);
+            }
+        }
+    }
 
     /// <summary>Validates the immutable DID owner and collection of a list record.</summary>
     /// <param name="uri">The subscription target.</param>
