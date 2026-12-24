@@ -269,7 +269,6 @@ public class SubscriptionCleanerTests
     [InlineData(false, "deleted", 1, 0)]
     [InlineData(false, "futureStatus", 0, (int)ExitCode.StatusUnknown)]
     [InlineData(false, null, 0, (int)ExitCode.StatusUnknown)]
-    [InlineData(false, "RepoNotFound", 0, 0)]
     public async Task OnlyExplicitTakedownsAndDeletionsAreCandidates(bool active, string? status, int expectedCandidates, int expectedExitCode)
     {
         await using CleanupTestServer server = await CleanupTestServer.StartAsync(async context =>
@@ -286,18 +285,10 @@ public class SubscriptionCleanerTests
             }
             else if (context.Request.Path == "/xrpc/com.atproto.sync.getRepoStatus")
             {
-                if (status == "RepoNotFound")
-                {
-                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                    await context.Response.WriteAsync("""{"error":"RepoNotFound"}""", TestContext.Current.CancellationToken);
-                }
-                else
-                {
-                    string statusProperty = status is null ? "" : $""","status":"{status}" """;
-                    await context.Response.WriteAsync(
-                        $$"""{"did":"{{RelayTakenDown}}","active":{{(active ? "true" : "false")}}{{statusProperty}}}""",
-                        TestContext.Current.CancellationToken);
-                }
+                string statusProperty = status is null ? "" : $""","status":"{status}" """;
+                await context.Response.WriteAsync(
+                    $$"""{"did":"{{RelayTakenDown}}","active":{{(active ? "true" : "false")}}{{statusProperty}}}""",
+                    TestContext.Current.CancellationToken);
             }
             else
             {
@@ -321,6 +312,84 @@ public class SubscriptionCleanerTests
         Assert.Equal(expectedExitCode, exitCode);
         Assert.Contains($"{expectedCandidates} to remove", output.ToString(), StringComparison.Ordinal);
         Assert.Contains($"Dry run: nothing was changed. {expectedCandidates} subscriptions would be removed;", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(400, "Profile not found", false, 1, (int)ExitCode.Success)]
+    [InlineData(404, "Profile not found", false, 1, (int)ExitCode.Success)]
+    [InlineData(500, "Profile not found", true, 0, (int)ExitCode.StatusUnknown)]
+    [InlineData(null, "Profile not found", true, 0, (int)ExitCode.StatusUnknown)]
+    [InlineData(200, "Profile not found", false, 0, (int)ExitCode.Success)]
+    [InlineData(200, "Profile not found", true, 1, (int)ExitCode.Success)]
+    [InlineData(400, "Invalid profile request", true, 0, (int)ExitCode.StatusUnknown)]
+    public async Task RelayMissWithMissingProfileRequiresOwnerServerConfirmation(
+        int? pdsStatus, string profileMessage, bool includeUnavailable, int expectedCandidates, int expectedExitCode)
+    {
+        Uri ownerPds = new("https://owner.example");
+        int ownerRequests = 0;
+        const string didPath = $"/{Active}";
+        await using CleanupTestServer server = await CleanupTestServer.StartAsync(async context =>
+        {
+            context.Response.ContentType = "application/json";
+            string body;
+            switch (context.Request.Path.Value)
+            {
+                case "/xrpc/com.atproto.repo.listRecords":
+                    body = $$"""{"records":[{{FollowRecord(Active, "one")}}]}""";
+                    break;
+                case "/xrpc/app.bsky.actor.getProfile":
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    body = $$"""{"error":"InvalidRequest","message":"{{profileMessage}}"}""";
+                    break;
+                case didPath:
+                    Assert.Equal("plc.directory", context.Request.Host.Host);
+                    Assert.Equal("Profile not found", profileMessage);
+                    context.Response.StatusCode = pdsStatus is null ? StatusCodes.Status410Gone : StatusCodes.Status200OK;
+                    body = pdsStatus is null
+                        ? """{"message":"DID is tombstoned"}"""
+                        : $$"""{"id":"{{Active}}","service":[{"id":"#atproto_pds","type":"AtprotoPersonalDataServer","serviceEndpoint":"{{ownerPds}}"}]}""";
+                    break;
+                case "/xrpc/com.atproto.sync.getRepoStatus":
+                    Assert.Equal(Active, context.Request.Query["did"]);
+                    Assert.Empty(context.Request.Headers.Authorization.ToString());
+                    if (context.Request.Host.Host == ownerPds.Host)
+                    {
+                        ownerRequests++;
+                        Assert.NotNull(pdsStatus);
+                        context.Response.StatusCode = pdsStatus.Value;
+                        body = pdsStatus == 200
+                            ? $$"""{"did":"{{Active}}","active":true}"""
+                            : """{"error":"RepoNotFound"}""";
+                    }
+                    else
+                    {
+                        Assert.Equal(CleanupTestServer.DefaultUri.Host, context.Request.Host.Host);
+                        context.Response.StatusCode = StatusCodes.Status404NotFound;
+                        body = """{"error":"RepoNotFound"}""";
+                    }
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unexpected request: {context.Request.Path}");
+            }
+            await context.Response.WriteAsync(body, TestContext.Current.CancellationToken);
+        });
+        using CleanupAgent agent = CreateAgent(server);
+        using StringWriter output = new();
+        using StringWriter errors = new();
+        int exitCode = await SubscriptionCleaner.RunAsync(
+            agent: agent,
+            repo: new Did(Repo),
+            relay: CleanupTestServer.DefaultUri,
+            dryRun: true,
+            output: output,
+            errors: errors,
+            cancellationToken: TestContext.Current.CancellationToken,
+            handleResolver: new FixedHandleResolver(),
+            includeUnavailable: includeUnavailable);
+
+        Assert.Equal(expectedExitCode, exitCode);
+        Assert.Equal(pdsStatus is not null && profileMessage == "Profile not found" ? 1 : 0, ownerRequests);
+        Assert.Contains($"{expectedCandidates} to remove", output.ToString(), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -782,23 +851,28 @@ public class SubscriptionCleanerTests
     }
 
     [Theory]
-    [InlineData("RecordNotFound", 400, true, 0, false)]
-    [InlineData("RecordNotFound", 404, false, 0, false)]
-    [InlineData("RecordNotFound", 500, false, (int)ExitCode.StatusUnknown, false)]
-    [InlineData("InvalidRequest", 400, true, (int)ExitCode.StatusUnknown, false)]
-    [InlineData(null, 404, false, (int)ExitCode.StatusUnknown, false)]
-    [InlineData("RecordNotFound", 404, false, (int)ExitCode.UnmuteFailed, true)]
+    [InlineData("RecordNotFound", 400, true, 0, false, 200)]
+    [InlineData("RecordNotFound", 404, false, 0, false, 200)]
+    [InlineData("RecordNotFound", 500, false, (int)ExitCode.StatusUnknown, false, 200)]
+    [InlineData("InvalidRequest", 400, true, (int)ExitCode.StatusUnknown, false, 200)]
+    [InlineData(null, 404, false, (int)ExitCode.StatusUnknown, false, 200)]
+    [InlineData("RecordNotFound", 404, false, (int)ExitCode.UnmuteFailed, true, 200)]
+    [InlineData("RecordNotFound", 404, true, 0, false, 503)]
+    [InlineData("InvalidRequest", 400, true, (int)ExitCode.StatusUnknown, false, 503)]
+    [InlineData(null, 0, true, 0, false, 404)]
     public async Task DeletedModerationListsAreSelectedWithoutUnavailableAccountOptIn(
         string? error,
         int status,
         bool dryRun,
         int expectedExitCode,
-        bool unmuteFails)
+        bool unmuteFails,
+        int relayStatus)
     {
         string uri = $"at://{Active}/app.bsky.graph.list/deleted";
         string preferences = $$"""{"preferences":[{"$type":"app.bsky.actor.defs#savedFeedsPref","saved":["{{uri}}"],"pinned":["{{uri}}"]}]}""";
         int listReads = 0;
         int writes = 0;
+        Uri ownerPds = new("https://owner.example");
         await using CleanupTestServer server = await CleanupTestServer.StartAsync(async context =>
         {
             context.Response.ContentType = "application/json";
@@ -817,18 +891,37 @@ public class SubscriptionCleanerTests
                     await context.Response.WriteAsync("""{"lists":[]}""", TestContext.Current.CancellationToken);
                     break;
                 case "/xrpc/app.bsky.actor.getProfile":
-                    await context.Response.WriteAsync($$"""{"did":"{{Active}}","handle":"active.example"}""", TestContext.Current.CancellationToken);
+                    context.Response.StatusCode = relayStatus == 404 ? 400 : 200;
+                    await context.Response.WriteAsync(
+                        relayStatus == 404
+                            ? """{"error":"InvalidRequest","message":"Profile not found"}"""
+                            : $$"""{"did":"{{Active}}","handle":"active.example"}""",
+                        TestContext.Current.CancellationToken);
                     break;
                 case "/xrpc/com.atproto.sync.getRepoStatus":
-                    await context.Response.WriteAsync($$"""{"did":"{{Active}}","active":true}""", TestContext.Current.CancellationToken);
+                    context.Response.StatusCode = context.Request.Host.Host == ownerPds.Host ? 400 : relayStatus;
+                    await context.Response.WriteAsync(
+                        relayStatus switch
+                        {
+                            404 => """{"error":"RepoNotFound"}""",
+                            503 => """{"error":"Unavailable"}""",
+                            _ => $$"""{"did":"{{Active}}","active":true}"""
+                        },
+                        TestContext.Current.CancellationToken);
                     break;
                 case "/xrpc/com.atproto.repo.getRecord":
+                    Assert.NotEqual(404, relayStatus);
                     Assert.Empty(context.Request.Headers.Authorization.ToString());
                     Assert.Equal(Active, context.Request.Query["repo"]);
                     Assert.Equal("deleted", context.Request.Query["rkey"]);
                     listReads++;
                     context.Response.StatusCode = status;
-                    await context.Response.WriteAsync(error is null ? "{}" : $$"""{"error":"{{error}}"}""", TestContext.Current.CancellationToken);
+                    await context.Response.WriteAsync(error switch
+                    {
+                        null => "{}",
+                        "InvalidRequest" => $$"""{"error":"InvalidRequest","message":"Could not find repo: {{Active}}"}""",
+                        _ => $$"""{"error":"{{error}}"}"""
+                    }, TestContext.Current.CancellationToken);
                     break;
                 case "/xrpc/app.bsky.actor.putPreferences":
                     Assert.False(dryRun);
@@ -881,14 +974,18 @@ public class SubscriptionCleanerTests
             cancellationToken: TestContext.Current.CancellationToken,
             handleResolver: new FixedHandleResolver(),
             targets: CleanupTargets.Lists,
-            pdsResolver: (_, _) => Task.FromResult<Uri?>(CleanupTestServer.DefaultUri));
+            pdsResolver: (_, _) => Task.FromResult<Uri?>(ownerPds));
 
         Assert.Equal(expectedExitCode, exitCode);
-        Assert.Equal(1, listReads);
+        Assert.Equal(relayStatus == 404 ? 0 : 1, listReads);
         Assert.Equal((expectedExitCode == 0 || unmuteFails) && !dryRun ? 3 : 0, writes);
         if (expectedExitCode == 0 || unmuteFails)
         {
-            Assert.Contains("List deleted (owner's server: RecordNotFound)", output.ToString(), StringComparison.Ordinal);
+            string action = dryRun ? "Would" : "Will";
+            Assert.Contains($"{action} delete subscription to block list  {uri}", output.ToString(), StringComparison.Ordinal);
+            Assert.Contains(
+                relayStatus == 404 ? "Account deleted (owner's server and relay: RepoNotFound)" : "List deleted (owner's server: RecordNotFound)",
+                output.ToString(), StringComparison.Ordinal);
             Assert.Contains("2 to remove", output.ToString(), StringComparison.Ordinal);
             if (unmuteFails)
             {

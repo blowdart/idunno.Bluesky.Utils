@@ -49,7 +49,7 @@ internal static class Program
         Option<bool> listsOption = new("--lists") { Description = "Scan saved/pinned, blocked and visible muted lists, including deleted lists." };
         Option<bool> labellersOption = new("--labellers", "--labelers") { Description = "Scan explicitly subscribed labellers." };
         Option<bool> allOption = new("--all") { Description = "Scan all supported subscription categories." };
-        RootCommand command = new("Clean up subscriptions to taken-down accounts and deleted lists. Use --dryrun to preview.")
+        RootCommand command = new("Clean up subscriptions to taken-down or deleted accounts and deleted lists. Use --dryrun to preview.")
         {
             handleOption,
             proxyOption,
